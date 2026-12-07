@@ -165,7 +165,39 @@ function mergeBusinessLists(...lists: Business[][]): Business[] {
           googleReviewUrl: winner.googleReviewUrl || loser.googleReviewUrl || '',
           phone: winner.phone || loser.phone || '',
           address: winner.address || loser.address || '',
-          email: winner.email || loser.email || ''
+          email: winner.email || loser.email || '',
+          recoveryCouponEnabled:
+            winner.recoveryCouponEnabled !== undefined
+              ? winner.recoveryCouponEnabled
+              : loser.recoveryCouponEnabled,
+          recoveryCouponTitle:
+            winner.recoveryCouponTitle !== undefined
+              ? winner.recoveryCouponTitle
+              : loser.recoveryCouponTitle,
+          recoveryCouponOffer:
+            winner.recoveryCouponOffer !== undefined
+              ? winner.recoveryCouponOffer
+              : loser.recoveryCouponOffer,
+          recoveryCouponCode:
+            winner.recoveryCouponCode !== undefined
+              ? winner.recoveryCouponCode
+              : loser.recoveryCouponCode,
+          recoveryCouponValidityDays:
+            winner.recoveryCouponValidityDays !== undefined
+              ? winner.recoveryCouponValidityDays
+              : loser.recoveryCouponValidityDays,
+          recoveryCouponRules:
+            winner.recoveryCouponRules !== undefined
+              ? winner.recoveryCouponRules
+              : loser.recoveryCouponRules,
+          recoveryBannerUrl:
+            winner.recoveryBannerUrl !== undefined
+              ? winner.recoveryBannerUrl
+              : loser.recoveryBannerUrl,
+          recoveryBannerType:
+            winner.recoveryBannerType !== undefined
+              ? winner.recoveryBannerType
+              : loser.recoveryBannerType
         };
         byCanonicalKey.set(matchKey, merged);
       }
@@ -230,6 +262,44 @@ function mapBusinessRow(row: any): Business {
     currency: (row.currency as 'EUR' | 'BRL') || 'EUR',
     status: (row.status as any) || (row.is_active === false ? 'suspended' : 'active'),
     password: row.password || 'reputa123',
+    recoveryCouponEnabled:
+      row.recovery_coupon_enabled !== undefined && row.recovery_coupon_enabled !== null
+        ? Boolean(row.recovery_coupon_enabled)
+        : row.recoveryCouponEnabled !== undefined
+        ? Boolean(row.recoveryCouponEnabled)
+        : undefined,
+    recoveryCouponTitle:
+      row.recovery_coupon_title !== undefined
+        ? (row.recovery_coupon_title || '')
+        : row.recoveryCouponTitle,
+    recoveryCouponOffer:
+      row.recovery_coupon_offer !== undefined
+        ? (row.recovery_coupon_offer || '')
+        : row.recoveryCouponOffer,
+    recoveryCouponCode:
+      row.recovery_coupon_code !== undefined
+        ? (row.recovery_coupon_code || '')
+        : row.recoveryCouponCode,
+    recoveryCouponValidityDays:
+      row.recovery_coupon_validity_days !== undefined && row.recovery_coupon_validity_days !== null
+        ? Number(row.recovery_coupon_validity_days)
+        : row.recoveryCouponValidityDays !== undefined
+        ? Number(row.recoveryCouponValidityDays)
+        : undefined,
+    recoveryCouponRules:
+      row.recovery_coupon_rules !== undefined
+        ? (row.recovery_coupon_rules || '')
+        : row.recoveryCouponRules,
+    recoveryBannerUrl:
+      row.recovery_banner_url !== undefined
+        ? (row.recovery_banner_url || '')
+        : row.recoveryBannerUrl,
+    recoveryBannerType:
+      row.recovery_banner_type === 'thin' || row.recovery_banner_type === 'wide'
+        ? row.recovery_banner_type
+        : row.recoveryBannerType === 'thin' || row.recoveryBannerType === 'wide'
+        ? row.recoveryBannerType
+        : undefined,
     createdAt: row.created_at || row.createdAt || new Date().toISOString(),
     updatedAt: row.updated_at || row.updatedAt || row.created_at || row.createdAt || new Date().toISOString()
   };
@@ -390,7 +460,39 @@ export function subscribeBusinesses(callback: (businesses: Business[]) => void) 
             googleReviewUrl: sb.googleReviewUrl || localMatch.googleReviewUrl || '',
             phone: sb.phone || localMatch.phone || '',
             address: sb.address || localMatch.address || '',
-            email: sb.email || localMatch.email || ''
+            email: sb.email || localMatch.email || '',
+            recoveryCouponEnabled:
+              sb.recoveryCouponEnabled !== undefined
+                ? sb.recoveryCouponEnabled
+                : localMatch.recoveryCouponEnabled,
+            recoveryCouponTitle:
+              sb.recoveryCouponTitle !== undefined
+                ? sb.recoveryCouponTitle
+                : localMatch.recoveryCouponTitle,
+            recoveryCouponOffer:
+              sb.recoveryCouponOffer !== undefined
+                ? sb.recoveryCouponOffer
+                : localMatch.recoveryCouponOffer,
+            recoveryCouponCode:
+              sb.recoveryCouponCode !== undefined
+                ? sb.recoveryCouponCode
+                : localMatch.recoveryCouponCode,
+            recoveryCouponValidityDays:
+              sb.recoveryCouponValidityDays !== undefined
+                ? sb.recoveryCouponValidityDays
+                : localMatch.recoveryCouponValidityDays,
+            recoveryCouponRules:
+              sb.recoveryCouponRules !== undefined
+                ? sb.recoveryCouponRules
+                : localMatch.recoveryCouponRules,
+            recoveryBannerUrl:
+              sb.recoveryBannerUrl !== undefined
+                ? sb.recoveryBannerUrl
+                : localMatch.recoveryBannerUrl,
+            recoveryBannerType:
+              sb.recoveryBannerType !== undefined
+                ? sb.recoveryBannerType
+                : localMatch.recoveryBannerType
           };
 
           if (needsPatch) {
@@ -854,6 +956,31 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
     const cleanDomain = normalizeCustomDomain(data.customDomain);
     dbUpdates.custom_domain = cleanDomain || null;
   }
+  if (data.recoveryCouponEnabled !== undefined) {
+    dbUpdates.recovery_coupon_enabled = Boolean(data.recoveryCouponEnabled);
+  }
+  if (data.recoveryCouponTitle !== undefined) {
+    dbUpdates.recovery_coupon_title = String(data.recoveryCouponTitle).trim() || null;
+  }
+  if (data.recoveryCouponOffer !== undefined) {
+    dbUpdates.recovery_coupon_offer = String(data.recoveryCouponOffer).trim() || null;
+  }
+  if (data.recoveryCouponCode !== undefined) {
+    dbUpdates.recovery_coupon_code = String(data.recoveryCouponCode).trim().toUpperCase() || null;
+  }
+  if (data.recoveryCouponValidityDays !== undefined) {
+    const parsedDays = Math.max(1, Math.min(365, Number(data.recoveryCouponValidityDays) || 30));
+    dbUpdates.recovery_coupon_validity_days = parsedDays;
+  }
+  if (data.recoveryCouponRules !== undefined) {
+    dbUpdates.recovery_coupon_rules = String(data.recoveryCouponRules).trim() || null;
+  }
+  if (data.recoveryBannerUrl !== undefined) {
+    dbUpdates.recovery_banner_url = String(data.recoveryBannerUrl).trim() || null;
+  }
+  if (data.recoveryBannerType !== undefined) {
+    dbUpdates.recovery_banner_type = data.recoveryBannerType === 'thin' ? 'thin' : 'wide';
+  }
 
   let cleanSlug = existingSlug;
   if (data.slug !== undefined && String(data.slug).trim()) {
@@ -880,7 +1007,7 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
 
   // 1. Persistência PRIMÁRIA no Supabase (SEMPRE por .eq('id', establishmentId) antes de disparar eventos de sync)
   let supaUpdates = { ...dbUpdates };
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 16; attempt++) {
     const { error: bizErr } = await supabase
       .from('businesses')
       .update(supaUpdates)

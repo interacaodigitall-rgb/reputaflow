@@ -35,6 +35,14 @@ export interface Business {
   updatedAt?: string;
   currency?: 'EUR' | 'BRL';
   password?: string;
+  recoveryCouponEnabled?: boolean;
+  recoveryCouponTitle?: string;
+  recoveryCouponOffer?: string;
+  recoveryCouponCode?: string;
+  recoveryCouponValidityDays?: number;
+  recoveryCouponRules?: string;
+  recoveryBannerUrl?: string;
+  recoveryBannerType?: 'thin' | 'wide';
 }
 
 export type CustomerStatus = 'active' | 'in_recovery' | 'recovered' | 'churned';

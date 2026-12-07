@@ -119,7 +119,24 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             logoUrl: row.logo_url || row.logoUrl || undefined,
             currency: row.currency === 'BRL' ? 'BRL' : 'EUR',
             createdAt: row.created_at || row.createdAt || new Date().toISOString(),
-            password: row.password || 'reputa123'
+            password: row.password || 'reputa123',
+            recoveryCouponEnabled:
+              row.recovery_coupon_enabled !== undefined && row.recovery_coupon_enabled !== null
+                ? Boolean(row.recovery_coupon_enabled)
+                : undefined,
+            recoveryCouponTitle: row.recovery_coupon_title ?? undefined,
+            recoveryCouponOffer: row.recovery_coupon_offer ?? undefined,
+            recoveryCouponCode: row.recovery_coupon_code ?? undefined,
+            recoveryCouponValidityDays:
+              row.recovery_coupon_validity_days !== undefined && row.recovery_coupon_validity_days !== null
+                ? Number(row.recovery_coupon_validity_days)
+                : undefined,
+            recoveryCouponRules: row.recovery_coupon_rules ?? undefined,
+            recoveryBannerUrl: row.recovery_banner_url ?? undefined,
+            recoveryBannerType:
+              row.recovery_banner_type === 'thin' || row.recovery_banner_type === 'wide'
+                ? row.recovery_banner_type
+                : undefined
           }));
           setDirectBusinesses(mapped);
         }

@@ -28,6 +28,7 @@ import {
 import { extractReviewSlug } from '../../lib/urlHelper';
 import { applyBusinessDocumentMeta, restoreDefaultDocumentMeta } from '../../lib/documentMeta';
 import { BusinessLogo } from '../common/BusinessLogo';
+import { RecoveryCouponCard } from '../common/RecoveryCouponCard';
 
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
@@ -79,6 +80,7 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [isCompleted, setIsCompleted] = useState(false);
   const [isRecoveryOpen, setIsRecoveryOpen] = useState(false);
+  const [submittedWithIdentity, setSubmittedWithIdentity] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const fetchBusiness = async () => {
@@ -233,6 +235,10 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
 
   const processNegativeFeedback = async (isAnonymous: boolean = false) => {
     if (!business || selectedRating < 1) return;
+
+    const hasIdentity =
+      !isAnonymous && Boolean(customerName.trim()) && Boolean(customerPhone.trim());
+    setSubmittedWithIdentity(hasIdentity);
 
     const finalName = isAnonymous
       ? 'Cliente Anónimo'
@@ -597,45 +603,90 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
             )
           ) : (
             /* Screen 3: Thank You Screen */
-            <motion.div
-              key="completed-step"
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              className="bg-white rounded-3xl shadow-xl shadow-slate-200/70 border border-slate-100 p-8 text-center space-y-5"
-            >
-              <div className="w-16 h-16 bg-emerald-50 text-emerald-600 rounded-full flex items-center justify-center mx-auto border border-emerald-100">
-                <CheckCircle2 className="w-9 h-9" />
-              </div>
+            (() => {
+              const minRating = Number(business.minRatingForGoogle || 4);
+              const isPositive = selectedRating >= minRating;
+              const shouldShowRecoveryCoupon =
+                !isPositive && Boolean(business.recoveryCouponEnabled) && submittedWithIdentity;
+              const hasThinBanner =
+                shouldShowRecoveryCoupon &&
+                business.recoveryBannerType === 'thin' &&
+                Boolean(business.recoveryBannerUrl?.trim());
 
-              <div className="space-y-2">
-                <h2 className="text-xl font-extrabold text-slate-900">
-                  {selectedRating >= 4 ? 'Agradecemos a sua avaliação!' : 'Obrigado pelo seu feedback sincero!'}
-                </h2>
-                <p className="text-xs text-slate-500 leading-relaxed max-w-sm mx-auto">
-                  {selectedRating >= 4
-                    ? 'A sua opinião é fundamental para mantermos a excelência do nosso espaço.'
-                    : 'A gerência do estabelecimento foi informada e analisará as suas observações com máxima prioridade.'}
-                </p>
-              </div>
+              return (
+                <motion.div
+                  key="completed-step"
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  className="bg-white rounded-3xl shadow-xl shadow-slate-200/70 border border-slate-100 p-6 sm:p-8 text-center space-y-5"
+                >
+                  {hasThinBanner && (
+                    <div className="w-full rounded-2xl overflow-hidden border border-slate-200/80 shadow-xs bg-slate-50">
+                      <img
+                        src={business.recoveryBannerUrl}
+                        alt={`Banner de recuperação ${business.name}`}
+                        className="w-full h-auto max-h-[140px] object-contain block"
+                      />
+                    </div>
+                  )}
 
-              {selectedRating >= 4 && business.googleReviewUrl && (
-                <div className="pt-2">
-                  <a
-                    href={
-                      business.googleReviewUrl.startsWith('http')
-                        ? business.googleReviewUrl
-                        : `https://${business.googleReviewUrl}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center justify-center gap-2 py-3 px-6 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-2xl text-xs transition shadow-md shadow-indigo-200"
-                  >
-                    <span>Avaliar também no Google</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
-              )}
-            </motion.div>
+                  <div className="w-14 h-14 bg-emerald-50 text-emerald-600 rounded-full flex items-center justify-center mx-auto border border-emerald-100">
+                    <CheckCircle2 className="w-8 h-8" />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <h2 className="text-xl font-extrabold text-slate-900">
+                      {isPositive
+                        ? 'Agradecemos a sua avaliação!'
+                        : 'Obrigado pelo seu feedback sincero!'}
+                    </h2>
+                    <p className="text-xs text-slate-500 leading-relaxed max-w-sm mx-auto">
+                      {isPositive
+                        ? 'A sua opinião é fundamental para mantermos a excelência do nosso espaço.'
+                        : 'A gerência do estabelecimento foi informada e analisará as suas observações com máxima prioridade.'}
+                    </p>
+                  </div>
+
+                  {shouldShowRecoveryCoupon && (
+                    <div className="pt-2">
+                      <RecoveryCouponCard
+                        business={business}
+                        customerName={customerName.trim()}
+                        config={{
+                          title: business.recoveryCouponTitle,
+                          offer: business.recoveryCouponOffer,
+                          code: business.recoveryCouponCode,
+                          validityDays: business.recoveryCouponValidityDays,
+                          rules: business.recoveryCouponRules,
+                          bannerUrl: business.recoveryBannerUrl,
+                          bannerType: business.recoveryBannerType
+                        }}
+                        notchBgClass="bg-white"
+                        hideBannerImage={hasThinBanner}
+                      />
+                    </div>
+                  )}
+
+                  {isPositive && business.googleReviewUrl && (
+                    <div className="pt-2">
+                      <a
+                        href={
+                          business.googleReviewUrl.startsWith('http')
+                            ? business.googleReviewUrl
+                            : `https://${business.googleReviewUrl}`
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-2 py-3 px-6 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-2xl text-xs transition shadow-md shadow-indigo-200"
+                      >
+                        <span>Avaliar também no Google</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  )}
+                </motion.div>
+              );
+            })()
           )}
         </AnimatePresence>
       </div>

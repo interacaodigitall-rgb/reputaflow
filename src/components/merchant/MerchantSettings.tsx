@@ -26,12 +26,15 @@ import {
   Wand2,
   RefreshCw,
   CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  Ticket,
+  Image as ImageIcon,
+  Eye
 } from 'lucide-react';
 import { Business } from '../../types';
 import { NfcPlate } from '../../types/nfc';
 import { updateBusiness, uploadImage } from '../../lib/dbService';
-import { supabase, uploadBusinessLogo } from '../../lib/supabase';
+import { supabase, uploadBusinessLogo, uploadToSupabaseStorage } from '../../lib/supabase';
 import {
   getMerchantReviewUrl,
   getNfcRedirectUrl,
@@ -43,6 +46,7 @@ import {
 } from '../../lib/urlHelper';
 import { getNfcPlates } from '../../lib/nfcService';
 import { BusinessLogo } from '../common/BusinessLogo';
+import { RecoveryCouponCard, DEFAULT_RECOVERY_COUPON } from '../common/RecoveryCouponCard';
 
 interface MerchantSettingsProps {
   business: Business;
@@ -66,6 +70,32 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
   const [googleReviewUrl, setGoogleReviewUrl] = useState(business.googleReviewUrl || '');
   const [currency, setCurrency] = useState<'EUR' | 'BRL'>(business.currency || 'EUR');
 
+  // Campanha de Recuperação (Cupão de Desculpas 1-3 estrelas)
+  const [recoveryCouponEnabled, setRecoveryCouponEnabled] = useState<boolean>(
+    Boolean(business.recoveryCouponEnabled)
+  );
+  const [recoveryCouponTitle, setRecoveryCouponTitle] = useState<string>(
+    business.recoveryCouponTitle ?? DEFAULT_RECOVERY_COUPON.title
+  );
+  const [recoveryCouponOffer, setRecoveryCouponOffer] = useState<string>(
+    business.recoveryCouponOffer ?? DEFAULT_RECOVERY_COUPON.offer
+  );
+  const [recoveryCouponCode, setRecoveryCouponCode] = useState<string>(
+    business.recoveryCouponCode ?? DEFAULT_RECOVERY_COUPON.code
+  );
+  const [recoveryCouponValidityDays, setRecoveryCouponValidityDays] = useState<number>(
+    business.recoveryCouponValidityDays ?? DEFAULT_RECOVERY_COUPON.validityDays
+  );
+  const [recoveryCouponRules, setRecoveryCouponRules] = useState<string>(
+    business.recoveryCouponRules ?? DEFAULT_RECOVERY_COUPON.rules
+  );
+  const [recoveryBannerUrl, setRecoveryBannerUrl] = useState<string>(
+    business.recoveryBannerUrl ?? ''
+  );
+  const [recoveryBannerType, setRecoveryBannerType] = useState<'thin' | 'wide'>(
+    business.recoveryBannerType === 'thin' ? 'thin' : 'wide'
+  );
+
   // Sincroniza os campos do formulário APENAS quando mudar o business.id (nunca em cada re-render/poll)
   const syncedBusinessIdRef = React.useRef<string>(business.id);
   useEffect(() => {
@@ -80,6 +110,16 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
       setLogoUrl(business.logoUrl || '');
       setGoogleReviewUrl(business.googleReviewUrl || '');
       setCurrency(business.currency || 'EUR');
+      setRecoveryCouponEnabled(Boolean(business.recoveryCouponEnabled));
+      setRecoveryCouponTitle(business.recoveryCouponTitle ?? DEFAULT_RECOVERY_COUPON.title);
+      setRecoveryCouponOffer(business.recoveryCouponOffer ?? DEFAULT_RECOVERY_COUPON.offer);
+      setRecoveryCouponCode(business.recoveryCouponCode ?? DEFAULT_RECOVERY_COUPON.code);
+      setRecoveryCouponValidityDays(
+        business.recoveryCouponValidityDays ?? DEFAULT_RECOVERY_COUPON.validityDays
+      );
+      setRecoveryCouponRules(business.recoveryCouponRules ?? DEFAULT_RECOVERY_COUPON.rules);
+      setRecoveryBannerUrl(business.recoveryBannerUrl ?? '');
+      setRecoveryBannerType(business.recoveryBannerType === 'thin' ? 'thin' : 'wide');
       setSaveError(null);
       setSavedSuccess(false);
     }
@@ -88,6 +128,15 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Recovery Campaign save & banner upload states
+  const [savingCampaign, setSavingCampaign] = useState(false);
+  const [campaignFeedback, setCampaignFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
+  const bannerFileInputRef = React.useRef<HTMLInputElement>(null);
 
   // Logo upload state
   const [uploadingLogo, setUploadingLogo] = useState(false);
@@ -264,6 +313,121 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
     setTimeout(() => setLogoFeedback(null), 3000);
   };
 
+  const handleBannerFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    setUploadingBanner(true);
+    setCampaignFeedback(null);
+
+    try {
+      const publicUrl = await uploadToSupabaseStorage(file, 'recovery_banners');
+      if (!publicUrl) {
+        throw new Error('Não foi possível obter o endereço da imagem enviada.');
+      }
+
+      setRecoveryBannerUrl(publicUrl);
+      await updateBusiness(business.id, {
+        recoveryBannerUrl: publicUrl,
+        recoveryBannerType
+      });
+
+      if (onBusinessUpdated) {
+        onBusinessUpdated({
+          ...business,
+          recoveryBannerUrl: publicUrl,
+          recoveryBannerType
+        });
+      }
+
+      setCampaignFeedback({
+        type: 'success',
+        message: 'Banner personalizado carregado com sucesso!'
+      });
+      setTimeout(() => setCampaignFeedback(null), 4000);
+    } catch (err: any) {
+      console.error('Recovery banner upload error:', err);
+      setCampaignFeedback({
+        type: 'error',
+        message: 'Erro ao carregar imagem: ' + (err.message || 'Tente novamente.')
+      });
+    } finally {
+      if (event.target) {
+        event.target.value = '';
+      }
+      setUploadingBanner(false);
+    }
+  };
+
+  const handleRemoveBanner = async () => {
+    setRecoveryBannerUrl('');
+    setCampaignFeedback(null);
+    try {
+      await updateBusiness(business.id, { recoveryBannerUrl: '' });
+      if (onBusinessUpdated) {
+        onBusinessUpdated({ ...business, recoveryBannerUrl: '' });
+      }
+      setCampaignFeedback({
+        type: 'success',
+        message: 'Imagem removida. O cupão vertical automático voltará a ser utilizado.'
+      });
+      setTimeout(() => setCampaignFeedback(null), 3500);
+    } catch (err: any) {
+      setCampaignFeedback({
+        type: 'error',
+        message: err?.message || 'Erro ao remover imagem.'
+      });
+    }
+  };
+
+  const handleSaveCampaign = async () => {
+    setSavingCampaign(true);
+    setCampaignFeedback(null);
+
+    try {
+      const safeDays = Math.max(1, Math.min(365, Number(recoveryCouponValidityDays) || 30));
+      const cleanCode = (recoveryCouponCode || '').trim().toUpperCase();
+      const campaignPayload: Partial<Business> = {
+        recoveryCouponEnabled,
+        recoveryCouponTitle: (recoveryCouponTitle || '').trim(),
+        recoveryCouponOffer: (recoveryCouponOffer || '').trim(),
+        recoveryCouponCode: cleanCode,
+        recoveryCouponValidityDays: safeDays,
+        recoveryCouponRules: (recoveryCouponRules || '').trim(),
+        recoveryBannerUrl: (recoveryBannerUrl || '').trim(),
+        recoveryBannerType
+      };
+
+      await updateBusiness(business.id, campaignPayload);
+      setRecoveryCouponCode(cleanCode);
+      setRecoveryCouponValidityDays(safeDays);
+
+      if (onBusinessUpdated) {
+        onBusinessUpdated({
+          ...business,
+          ...campaignPayload,
+          updatedAt: new Date().toISOString()
+        });
+      }
+
+      setCampaignFeedback({
+        type: 'success',
+        message: 'Campanha de Recuperação guardada com sucesso!'
+      });
+      setToastMessage('Campanha de Recuperação guardada com sucesso!');
+      setTimeout(() => setToastMessage(null), 4500);
+      setTimeout(() => setCampaignFeedback(null), 4000);
+    } catch (err: any) {
+      console.error('Error saving recovery campaign:', err);
+      setCampaignFeedback({
+        type: 'error',
+        message: err?.message || 'Erro ao guardar a Campanha de Recuperação.'
+      });
+    } finally {
+      setSavingCampaign(false);
+    }
+  };
+
   // Global Toast Feedback (Passo 3)
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -336,6 +500,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
 
       // PASSO 1: BLINDAGEM DO PAYLOAD DE UPDATE
       // Inclui explicitamente name e slug e nunca envia id, tenant_id ou created_at
+      const safeDays = Math.max(1, Math.min(365, Number(recoveryCouponValidityDays) || 30));
       const updatedData: Partial<Business> = {
         name: cleanName,
         slug: cleanSlug,
@@ -346,7 +511,15 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
         logoUrl: (logoUrl || '').trim() || undefined,
         googleReviewUrl: normalizedGoogleUrl || undefined,
         currency,
-        status: business.status || 'active'
+        status: business.status || 'active',
+        recoveryCouponEnabled,
+        recoveryCouponTitle: (recoveryCouponTitle || '').trim(),
+        recoveryCouponOffer: (recoveryCouponOffer || '').trim(),
+        recoveryCouponCode: (recoveryCouponCode || '').trim().toUpperCase(),
+        recoveryCouponValidityDays: safeDays,
+        recoveryCouponRules: (recoveryCouponRules || '').trim(),
+        recoveryBannerUrl: (recoveryBannerUrl || '').trim(),
+        recoveryBannerType
       };
 
       // Salva no Supabase sempre com .eq('id', business.id)
@@ -1058,6 +1231,318 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                 <span>Ver página pública como cliente</span>
                 <ExternalLink className="w-3 h-3" />
               </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Campanha de Recuperação (Cupão de Desculpas para 1 a 3 estrelas) */}
+      <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200/70 flex items-center justify-center shrink-0">
+              <Ticket className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Campanha de Recuperação (Cupão de Desculpas)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Ofereça um gesto de cortesia a clientes que enviam feedback privado (1 a 3 estrelas) com Nome e WhatsApp. Envios anónimos não recebem o cupão.
+              </p>
+            </div>
+          </div>
+
+          {/* Toggle Switch */}
+          <label className="inline-flex items-center gap-3 cursor-pointer shrink-0 bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 rounded-2xl">
+            <span className="text-xs font-bold text-slate-700">
+              Ativar Cupão de Recuperação após feedback privado
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={recoveryCouponEnabled}
+              onClick={() => setRecoveryCouponEnabled((prev) => !prev)}
+              className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none cursor-pointer ${
+                recoveryCouponEnabled ? 'bg-emerald-500' : 'bg-slate-300'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ${
+                  recoveryCouponEnabled ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </label>
+        </div>
+
+        {campaignFeedback && (
+          <div
+            className={`p-3.5 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+              campaignFeedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {campaignFeedback.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              )}
+              <span>{campaignFeedback.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCampaignFeedback(null)}
+              className="text-current opacity-60 hover:opacity-100 px-1"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          {/* Left: Form Controls */}
+          <div className="xl:col-span-7 space-y-5">
+            <div className="space-y-4">
+              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                Textos do Cupão Vertical Automático
+              </h3>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Título do Gesto
+                  </label>
+                  <input
+                    type="text"
+                    value={recoveryCouponTitle}
+                    onChange={(e) => setRecoveryCouponTitle(e.target.value)}
+                    placeholder="Ex: Pedimos Desculpa — Um Gesto por Nossa Conta"
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Oferta / Benefício Principal
+                  </label>
+                  <input
+                    type="text"
+                    value={recoveryCouponOffer}
+                    onChange={(e) => setRecoveryCouponOffer(e.target.value)}
+                    placeholder="Ex: 15% OFF na próxima visita ou Oferta de Barba / Hidratação"
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Código do Cupão
+                  </label>
+                  <input
+                    type="text"
+                    value={recoveryCouponCode}
+                    onChange={(e) => setRecoveryCouponCode(e.target.value.toUpperCase())}
+                    placeholder="Ex: VOLTE15 ou DESCULPA10"
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none font-mono uppercase tracking-wider font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Validade (em dias)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={recoveryCouponValidityDays}
+                    onChange={(e) =>
+                      setRecoveryCouponValidityDays(Math.max(1, parseInt(e.target.value, 10) || 1))
+                    }
+                    placeholder="30"
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
+                  />
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">
+                    A contar da data do envio do feedback
+                  </span>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Regras Curtas
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={recoveryCouponRules}
+                    onChange={(e) => setRecoveryCouponRules(e.target.value)}
+                    placeholder="Ex: Uso único. Apresente este cupão no atendimento ou no WhatsApp."
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none resize-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Optional Custom Image / Banner Upload */}
+            <div className="pt-4 border-t border-slate-100 space-y-3.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Imagem / Banner Personalizado (Opcional)</span>
+                </h3>
+                {recoveryBannerUrl && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveBanner}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Remover Imagem</span>
+                  </button>
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Se não adicionar imagem, o sistema gera automaticamente um cupão vertical realista com a sua logo e a oferta acima.
+              </p>
+
+              {/* Format Selector */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setRecoveryBannerType('thin')}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                    recoveryBannerType === 'thin'
+                      ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500/30'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="text-xs font-bold text-slate-900">
+                    Banner Fino (1200 × 300 px)
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    Faixa horizontal elegante exibida no topo do ecrã de confirmação
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRecoveryBannerType('wide')}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                    recoveryBannerType === 'wide'
+                      ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500/30'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="text-xs font-bold text-slate-900">
+                    Banner Largo / Cartão (1200 × 675 px ou Vertical)
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    Arte principal em destaque com código e validade abaixo
+                  </div>
+                </button>
+              </div>
+
+              {/* Upload Button + Optional URL */}
+              <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
+                <button
+                  type="button"
+                  onClick={() => bannerFileInputRef.current?.click()}
+                  disabled={uploadingBanner}
+                  className="py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                >
+                  {uploadingBanner ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>A carregar imagem...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-4 h-4" />
+                      <span>Carregar Imagem / Banner</span>
+                    </>
+                  )}
+                </button>
+                <input
+                  ref={bannerFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleBannerFileUpload}
+                  className="hidden"
+                />
+
+                <input
+                  type="url"
+                  value={recoveryBannerUrl}
+                  onChange={(e) => setRecoveryBannerUrl(e.target.value)}
+                  placeholder="Ou cole o link direto da imagem https://..."
+                  className="flex-1 text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="pt-3 flex justify-end">
+              <button
+                type="button"
+                disabled={savingCampaign}
+                onClick={handleSaveCampaign}
+                className="py-2.5 px-6 bg-slate-900 hover:bg-black text-white font-bold rounded-xl text-xs shadow-sm transition flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+              >
+                {savingCampaign ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>A guardar campanha...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-4 h-4" />
+                    <span>Guardar Campanha de Recuperação</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Right: Live Real-Time Preview */}
+          <div className="xl:col-span-5 bg-slate-50 rounded-2xl border border-slate-200/80 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                <Eye className="w-4 h-4 text-indigo-600" />
+                <span>Pré-visualização em Tempo Real</span>
+              </div>
+              <span
+                className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+                  recoveryCouponEnabled
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-slate-200 text-slate-600'
+                }`}
+              >
+                {recoveryCouponEnabled ? 'Ativo' : 'Desativado'}
+              </span>
+            </div>
+
+            <div className={!recoveryCouponEnabled ? 'opacity-65 transition-opacity' : ''}>
+              <RecoveryCouponCard
+                business={{
+                  name: name || business.name,
+                  logoUrl: logoUrl || business.logoUrl,
+                  phone: phone || business.phone
+                }}
+                customerName="João Silva"
+                config={{
+                  title: recoveryCouponTitle,
+                  offer: recoveryCouponOffer,
+                  code: recoveryCouponCode,
+                  validityDays: recoveryCouponValidityDays,
+                  rules: recoveryCouponRules,
+                  bannerUrl: recoveryBannerUrl,
+                  bannerType: recoveryBannerType
+                }}
+                notchBgClass="bg-slate-50"
+                isPreview={true}
+              />
             </div>
           </div>
         </div>

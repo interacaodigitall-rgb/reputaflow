@@ -280,6 +280,25 @@ export async function upsertBusinessSql(data: any) {
     ownerId: data.ownerId || data.owner_id || existingMatch?.ownerId || 'owner_default',
     currency: data.currency || existingMatch?.currency || 'EUR',
     password: data.password || existingMatch?.password || 'reputa123',
+    recoveryCouponEnabled:
+      data.recoveryCouponEnabled ?? data.recovery_coupon_enabled ?? existingMatch?.recoveryCouponEnabled ?? false,
+    recoveryCouponTitle:
+      data.recoveryCouponTitle ?? data.recovery_coupon_title ?? existingMatch?.recoveryCouponTitle ?? null,
+    recoveryCouponOffer:
+      data.recoveryCouponOffer ?? data.recovery_coupon_offer ?? existingMatch?.recoveryCouponOffer ?? null,
+    recoveryCouponCode:
+      data.recoveryCouponCode ?? data.recovery_coupon_code ?? existingMatch?.recoveryCouponCode ?? null,
+    recoveryCouponValidityDays:
+      data.recoveryCouponValidityDays ??
+      data.recovery_coupon_validity_days ??
+      existingMatch?.recoveryCouponValidityDays ??
+      30,
+    recoveryCouponRules:
+      data.recoveryCouponRules ?? data.recovery_coupon_rules ?? existingMatch?.recoveryCouponRules ?? null,
+    recoveryBannerUrl:
+      data.recoveryBannerUrl ?? data.recovery_banner_url ?? existingMatch?.recoveryBannerUrl ?? null,
+    recoveryBannerType:
+      data.recoveryBannerType ?? data.recovery_banner_type ?? existingMatch?.recoveryBannerType ?? 'wide',
     createdAt: data.createdAt
       ? new Date(data.createdAt)
       : existingMatch?.createdAt
