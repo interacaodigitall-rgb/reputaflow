@@ -264,7 +264,10 @@ function mapBusinessRow(row: any): Business {
     password: row.password || 'reputa123',
     recoveryCouponEnabled:
       row.recovery_coupon_enabled !== undefined && row.recovery_coupon_enabled !== null
-        ? Boolean(row.recovery_coupon_enabled)
+        ? row.recovery_coupon_enabled === true ||
+          row.recovery_coupon_enabled === 'true' ||
+          row.recovery_coupon_enabled === 1 ||
+          row.recovery_coupon_enabled === '1'
         : row.recoveryCouponEnabled !== undefined
         ? Boolean(row.recoveryCouponEnabled)
         : undefined,
@@ -724,6 +727,68 @@ export async function getBusinessByCustomDomain(hostname: string): Promise<Busin
 
 export async function getBusinessById(id: string): Promise<Business | null> {
   return getBusinessBySlug(id);
+}
+
+/**
+ * Fetches a single business row directly from Supabase by primary key `id` with no-store,
+ * guaranteeing fresh recovery campaign settings right before showing the coupon.
+ */
+export async function getFreshBusinessById(id: string): Promise<Business | null> {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return null;
+
+  try {
+    const { data, error } = await supabase
+      .from('businesses')
+      .select('*')
+      .eq('id', cleanId)
+      .maybeSingle();
+
+    if (!error && data) {
+      const mapped = mapBusinessRow(data);
+      const cachedLocal = readCachedBusinesses().find((b) => b.id === mapped.id);
+      const merged: Business = {
+        ...mapped,
+        recoveryCouponEnabled:
+          mapped.recoveryCouponEnabled !== undefined
+            ? mapped.recoveryCouponEnabled
+            : cachedLocal?.recoveryCouponEnabled,
+        recoveryCouponTitle:
+          mapped.recoveryCouponTitle !== undefined
+            ? mapped.recoveryCouponTitle
+            : cachedLocal?.recoveryCouponTitle,
+        recoveryCouponOffer:
+          mapped.recoveryCouponOffer !== undefined
+            ? mapped.recoveryCouponOffer
+            : cachedLocal?.recoveryCouponOffer,
+        recoveryCouponCode:
+          mapped.recoveryCouponCode !== undefined
+            ? mapped.recoveryCouponCode
+            : cachedLocal?.recoveryCouponCode,
+        recoveryCouponValidityDays:
+          mapped.recoveryCouponValidityDays !== undefined
+            ? mapped.recoveryCouponValidityDays
+            : cachedLocal?.recoveryCouponValidityDays,
+        recoveryCouponRules:
+          mapped.recoveryCouponRules !== undefined
+            ? mapped.recoveryCouponRules
+            : cachedLocal?.recoveryCouponRules,
+        recoveryBannerUrl:
+          mapped.recoveryBannerUrl !== undefined
+            ? mapped.recoveryBannerUrl
+            : cachedLocal?.recoveryBannerUrl,
+        recoveryBannerType:
+          mapped.recoveryBannerType !== undefined
+            ? mapped.recoveryBannerType
+            : cachedLocal?.recoveryBannerType
+      };
+      return merged;
+    }
+  } catch (err) {
+    console.warn('[getFreshBusinessById warning]:', err);
+  }
+
+  return getBusinessBySlug(cleanId);
 }
 
 export function getLocalBusinesses(): Business[] {

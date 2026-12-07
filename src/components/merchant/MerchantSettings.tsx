@@ -98,9 +98,12 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
 
   // Sincroniza os campos do formulário APENAS quando mudar o business.id (nunca em cada re-render/poll)
   const syncedBusinessIdRef = React.useRef<string>(business.id);
+  const campaignDirtyRef = React.useRef<boolean>(false);
+
   useEffect(() => {
     if (syncedBusinessIdRef.current !== business.id) {
       syncedBusinessIdRef.current = business.id;
+      campaignDirtyRef.current = false;
       setName(business.name);
       setSlug(business.slug);
       setCategory(business.category || '');
@@ -124,6 +127,46 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
       setSavedSuccess(false);
     }
   }, [business.id]);
+
+  // Sincroniza campos da Campanha de Recuperação quando os dados frescos do Supabase chegarem pela 1.ª vez
+  useEffect(() => {
+    if (!campaignDirtyRef.current) {
+      if (business.recoveryCouponEnabled !== undefined) {
+        setRecoveryCouponEnabled(Boolean(business.recoveryCouponEnabled));
+      }
+      if (business.recoveryCouponTitle) {
+        setRecoveryCouponTitle(business.recoveryCouponTitle);
+      }
+      if (business.recoveryCouponOffer) {
+        setRecoveryCouponOffer(business.recoveryCouponOffer);
+      }
+      if (business.recoveryCouponCode) {
+        setRecoveryCouponCode(business.recoveryCouponCode);
+      }
+      if (business.recoveryCouponValidityDays) {
+        setRecoveryCouponValidityDays(business.recoveryCouponValidityDays);
+      }
+      if (business.recoveryCouponRules) {
+        setRecoveryCouponRules(business.recoveryCouponRules);
+      }
+      if (business.recoveryBannerUrl !== undefined) {
+        setRecoveryBannerUrl(business.recoveryBannerUrl || '');
+      }
+      if (business.recoveryBannerType) {
+        setRecoveryBannerType(business.recoveryBannerType === 'thin' ? 'thin' : 'wide');
+      }
+    }
+  }, [
+    business.id,
+    business.recoveryCouponEnabled,
+    business.recoveryCouponTitle,
+    business.recoveryCouponOffer,
+    business.recoveryCouponCode,
+    business.recoveryCouponValidityDays,
+    business.recoveryCouponRules,
+    business.recoveryBannerUrl,
+    business.recoveryBannerType
+  ]);
 
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -380,6 +423,49 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
     }
   };
 
+  const handleToggleRecoveryCoupon = async () => {
+    const nextValue = !recoveryCouponEnabled;
+    campaignDirtyRef.current = true;
+    setRecoveryCouponEnabled(nextValue);
+    setCampaignFeedback(null);
+
+    try {
+      const safeDays = Math.max(1, Math.min(365, Number(recoveryCouponValidityDays) || 30));
+      const cleanCode = (recoveryCouponCode || '').trim().toUpperCase();
+      const payload: Partial<Business> = {
+        recoveryCouponEnabled: nextValue,
+        recoveryCouponTitle: (recoveryCouponTitle || '').trim(),
+        recoveryCouponOffer: (recoveryCouponOffer || '').trim(),
+        recoveryCouponCode: cleanCode,
+        recoveryCouponValidityDays: safeDays,
+        recoveryCouponRules: (recoveryCouponRules || '').trim(),
+        recoveryBannerUrl: (recoveryBannerUrl || '').trim(),
+        recoveryBannerType
+      };
+      await updateBusiness(business.id, payload);
+      campaignDirtyRef.current = false;
+      if (onBusinessUpdated) {
+        onBusinessUpdated({
+          ...business,
+          ...payload,
+          updatedAt: new Date().toISOString()
+        });
+      }
+      setCampaignFeedback({
+        type: 'success',
+        message: nextValue
+          ? 'Cupão de Recuperação ativado e guardado!'
+          : 'Cupão de Recuperação desativado.'
+      });
+      setTimeout(() => setCampaignFeedback(null), 3500);
+    } catch (err: any) {
+      setCampaignFeedback({
+        type: 'error',
+        message: err?.message || 'Erro ao atualizar estado da campanha.'
+      });
+    }
+  };
+
   const handleSaveCampaign = async () => {
     setSavingCampaign(true);
     setCampaignFeedback(null);
@@ -399,6 +485,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
       };
 
       await updateBusiness(business.id, campaignPayload);
+      campaignDirtyRef.current = false;
       setRecoveryCouponCode(cleanCode);
       setRecoveryCouponValidityDays(safeDays);
 
@@ -1254,7 +1341,10 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
           </div>
 
           {/* Toggle Switch */}
-          <label className="inline-flex items-center gap-3 cursor-pointer shrink-0 bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 rounded-2xl">
+          <div
+            onClick={handleToggleRecoveryCoupon}
+            className="inline-flex items-center gap-3 cursor-pointer shrink-0 bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 rounded-2xl select-none"
+          >
             <span className="text-xs font-bold text-slate-700">
               Ativar Cupão de Recuperação após feedback privado
             </span>
@@ -1262,7 +1352,10 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
               type="button"
               role="switch"
               aria-checked={recoveryCouponEnabled}
-              onClick={() => setRecoveryCouponEnabled((prev) => !prev)}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleToggleRecoveryCoupon();
+              }}
               className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none cursor-pointer ${
                 recoveryCouponEnabled ? 'bg-emerald-500' : 'bg-slate-300'
               }`}
@@ -1273,7 +1366,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                 }`}
               />
             </button>
-          </label>
+          </div>
         </div>
 
         {campaignFeedback && (
@@ -1318,7 +1411,10 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                   <input
                     type="text"
                     value={recoveryCouponTitle}
-                    onChange={(e) => setRecoveryCouponTitle(e.target.value)}
+                    onChange={(e) => {
+                      campaignDirtyRef.current = true;
+                      setRecoveryCouponTitle(e.target.value);
+                    }}
                     placeholder="Ex: Pedimos Desculpa — Um Gesto por Nossa Conta"
                     className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
                   />
@@ -1331,7 +1427,10 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                   <input
                     type="text"
                     value={recoveryCouponOffer}
-                    onChange={(e) => setRecoveryCouponOffer(e.target.value)}
+                    onChange={(e) => {
+                      campaignDirtyRef.current = true;
+                      setRecoveryCouponOffer(e.target.value);
+                    }}
                     placeholder="Ex: 15% OFF na próxima visita ou Oferta de Barba / Hidratação"
                     className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none font-semibold"
                   />
@@ -1344,7 +1443,10 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                   <input
                     type="text"
                     value={recoveryCouponCode}
-                    onChange={(e) => setRecoveryCouponCode(e.target.value.toUpperCase())}
+                    onChange={(e) => {
+                      campaignDirtyRef.current = true;
+                      setRecoveryCouponCode(e.target.value.toUpperCase());
+                    }}
                     placeholder="Ex: VOLTE15 ou DESCULPA10"
                     className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none font-mono uppercase tracking-wider font-bold"
                   />
@@ -1359,9 +1461,10 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                     min={1}
                     max={365}
                     value={recoveryCouponValidityDays}
-                    onChange={(e) =>
-                      setRecoveryCouponValidityDays(Math.max(1, parseInt(e.target.value, 10) || 1))
-                    }
+                    onChange={(e) => {
+                      campaignDirtyRef.current = true;
+                      setRecoveryCouponValidityDays(Math.max(1, parseInt(e.target.value, 10) || 1));
+                    }}
                     placeholder="30"
                     className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
                   />
@@ -1377,7 +1480,10 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                   <textarea
                     rows={2}
                     value={recoveryCouponRules}
-                    onChange={(e) => setRecoveryCouponRules(e.target.value)}
+                    onChange={(e) => {
+                      campaignDirtyRef.current = true;
+                      setRecoveryCouponRules(e.target.value);
+                    }}
                     placeholder="Ex: Uso único. Apresente este cupão no atendimento ou no WhatsApp."
                     className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none resize-none"
                   />
@@ -1412,7 +1518,10 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setRecoveryBannerType('thin')}
+                  onClick={() => {
+                    campaignDirtyRef.current = true;
+                    setRecoveryBannerType('thin');
+                  }}
                   className={`p-3 rounded-xl border text-left transition cursor-pointer ${
                     recoveryBannerType === 'thin'
                       ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500/30'
@@ -1429,7 +1538,10 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setRecoveryBannerType('wide')}
+                  onClick={() => {
+                    campaignDirtyRef.current = true;
+                    setRecoveryBannerType('wide');
+                  }}
                   className={`p-3 rounded-xl border text-left transition cursor-pointer ${
                     recoveryBannerType === 'wide'
                       ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500/30'
@@ -1476,7 +1588,10 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                 <input
                   type="url"
                   value={recoveryBannerUrl}
-                  onChange={(e) => setRecoveryBannerUrl(e.target.value)}
+                  onChange={(e) => {
+                    campaignDirtyRef.current = true;
+                    setRecoveryBannerUrl(e.target.value);
+                  }}
                   placeholder="Ou cole o link direto da imagem https://..."
                   className="flex-1 text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
                 />

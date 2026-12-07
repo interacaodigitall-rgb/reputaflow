@@ -20,6 +20,7 @@ import { Business } from '../../types';
 import {
   getBusinessBySlug,
   getBusinessByCustomDomain,
+  getFreshBusinessById,
   submitReview,
   submitFeedbackAndRecovery,
   getLocalBusinesses,
@@ -87,10 +88,30 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
     const currentSlug = (extractReviewSlug() || slug || '').trim();
     const currentNorm = normalizeKey(currentSlug);
 
-    // Se estiver apenas em modo de pré-visualização interna sem slug na URL
+    // Se estiver em modo de pré-visualização interna ou domínio personalizado com businessOverride,
+    // exibe imediatamente e sincroniza em seguida com o Supabase para garantir cupão/config atualizados
     if (!extractReviewSlug() && businessOverride) {
       setBusiness(businessOverride);
       setLoading(false);
+      try {
+        const fresh = businessOverride.id
+          ? await getFreshBusinessById(businessOverride.id)
+          : isCustomDomain && typeof window !== 'undefined' && window.location?.hostname
+          ? await getBusinessByCustomDomain(window.location.hostname)
+          : businessOverride.slug
+          ? await getBusinessBySlug(businessOverride.slug)
+          : null;
+        if (fresh) {
+          setBusiness((prev) => ({
+            ...(prev || businessOverride),
+            ...fresh,
+            recoveryCouponEnabled:
+              fresh.recoveryCouponEnabled !== undefined
+                ? fresh.recoveryCouponEnabled
+                : prev?.recoveryCouponEnabled ?? businessOverride.recoveryCouponEnabled
+          }));
+        }
+      } catch {}
       return;
     }
 
@@ -158,13 +179,11 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
     };
 
     window.addEventListener('reputaflow_businesses_updated', handleUpdate);
-    const interval = setInterval(handleUpdate, 5000);
 
     return () => {
       window.removeEventListener('reputaflow_businesses_updated', handleUpdate);
-      clearInterval(interval);
     };
-  }, [activeSlug, businessOverride, isCustomDomain]);
+  }, [activeSlug, businessOverride?.id, isCustomDomain]);
 
   // Atualiza dinamicamente título da aba, favicon (logo_url) e meta description do estabelecimento
   useEffect(() => {
@@ -250,6 +269,12 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
     setFormError(null);
 
     try {
+      // Em paralelo com a gravação do feedback, busca os dados mais recentes do comércio no Supabase
+      // para garantir que o Cupão de Recuperação (ativo, textos, código, banner) esteja 100% atualizado.
+      const freshBizPromise = !isAnonymous
+        ? getFreshBusinessById(business.id).catch(() => null)
+        : Promise.resolve(null);
+
       // 1. Grava a avaliação na tabela de reviews com status adequado de feedback interno
       const rev = await submitReview({
         businessId: business.id,
@@ -268,22 +293,38 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
         question2 ? `Detalhes: ${question2.trim()}` : ''
       ].filter(Boolean).join(' | ') || `Avaliação negativa (${selectedRating} estrelas) submetida via QR Code.`;
 
-      await submitFeedbackAndRecovery({
-        businessId: business.id,
-        reviewId: rev.reviewId,
-        customerName: finalName,
-        customerPhone: finalPhone,
-        customerEmail: finalEmail,
-        rating: selectedRating,
-        question1: question1.trim() || 'Experiência insatisfatória',
-        question2: complaintComment,
-        question3WantsContact: isAnonymous ? false : wantsContact
-      });
+      const [, freshBiz] = await Promise.all([
+        submitFeedbackAndRecovery({
+          businessId: business.id,
+          reviewId: rev.reviewId,
+          customerName: finalName,
+          customerPhone: finalPhone,
+          customerEmail: finalEmail,
+          rating: selectedRating,
+          question1: question1.trim() || 'Experiência insatisfatória',
+          question2: complaintComment,
+          question3WantsContact: isAnonymous ? false : wantsContact
+        }),
+        freshBizPromise
+      ]);
+
+      if (freshBiz) {
+        setBusiness((prev) => ({
+          ...(prev || business),
+          ...freshBiz
+        }));
+      }
 
       setIsCompleted(true);
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     } catch (err: any) {
       console.warn('Feedback submit error:', err);
       setIsCompleted(true);
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     } finally {
       setSubmitting(false);
     }
@@ -341,6 +382,25 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
   }
 
   if (!business) return null;
+
+  const minRatingForGoogle = Number(business.minRatingForGoogle || 4);
+  const isPositiveCompleted = selectedRating >= minRatingForGoogle;
+  const isCouponEnabled = Boolean(
+    business.recoveryCouponEnabled === true || (business as any).recovery_coupon_enabled === true
+  );
+  const shouldShowRecoveryCoupon =
+    isCompleted && !isPositiveCompleted && isCouponEnabled && submittedWithIdentity;
+  const effectiveBannerUrl = (
+    business.recoveryBannerUrl ||
+    (business as any).recovery_banner_url ||
+    ''
+  ).trim();
+  const effectiveBannerType: 'thin' | 'wide' =
+    (business.recoveryBannerType || (business as any).recovery_banner_type) === 'thin'
+      ? 'thin'
+      : 'wide';
+  const hasThinBanner =
+    shouldShowRecoveryCoupon && effectiveBannerType === 'thin' && Boolean(effectiveBannerUrl);
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-50 via-white to-slate-100 flex flex-col justify-between py-6 sm:py-10 px-4 sm:px-6 font-sans">
@@ -603,90 +663,79 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
             )
           ) : (
             /* Screen 3: Thank You Screen */
-            (() => {
-              const minRating = Number(business.minRatingForGoogle || 4);
-              const isPositive = selectedRating >= minRating;
-              const shouldShowRecoveryCoupon =
-                !isPositive && Boolean(business.recoveryCouponEnabled) && submittedWithIdentity;
-              const hasThinBanner =
-                shouldShowRecoveryCoupon &&
-                business.recoveryBannerType === 'thin' &&
-                Boolean(business.recoveryBannerUrl?.trim());
+            <motion.div
+              key="completed-step"
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              className="bg-white rounded-3xl shadow-xl shadow-slate-200/70 border border-slate-100 p-6 sm:p-8 text-center space-y-5"
+            >
+              {hasThinBanner && (
+                <div className="w-full rounded-2xl overflow-hidden border border-slate-200/80 shadow-xs bg-slate-50">
+                  <img
+                    src={effectiveBannerUrl}
+                    alt={`Banner de recuperação ${business.name}`}
+                    className="w-full h-auto max-h-[140px] object-contain block"
+                  />
+                </div>
+              )}
 
-              return (
-                <motion.div
-                  key="completed-step"
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  className="bg-white rounded-3xl shadow-xl shadow-slate-200/70 border border-slate-100 p-6 sm:p-8 text-center space-y-5"
-                >
-                  {hasThinBanner && (
-                    <div className="w-full rounded-2xl overflow-hidden border border-slate-200/80 shadow-xs bg-slate-50">
-                      <img
-                        src={business.recoveryBannerUrl}
-                        alt={`Banner de recuperação ${business.name}`}
-                        className="w-full h-auto max-h-[140px] object-contain block"
-                      />
-                    </div>
-                  )}
+              <div className="w-14 h-14 bg-emerald-50 text-emerald-600 rounded-full flex items-center justify-center mx-auto border border-emerald-100">
+                <CheckCircle2 className="w-8 h-8" />
+              </div>
 
-                  <div className="w-14 h-14 bg-emerald-50 text-emerald-600 rounded-full flex items-center justify-center mx-auto border border-emerald-100">
-                    <CheckCircle2 className="w-8 h-8" />
-                  </div>
+              <div className="space-y-1.5">
+                <h2 className="text-xl font-extrabold text-slate-900">
+                  {isPositiveCompleted
+                    ? 'Agradecemos a sua avaliação!'
+                    : 'Obrigado pelo seu feedback sincero!'}
+                </h2>
+                <p className="text-xs text-slate-500 leading-relaxed max-w-sm mx-auto">
+                  {isPositiveCompleted
+                    ? 'A sua opinião é fundamental para mantermos a excelência do nosso espaço.'
+                    : 'A gerência do estabelecimento foi informada e analisará as suas observações com máxima prioridade.'}
+                </p>
+              </div>
 
-                  <div className="space-y-1.5">
-                    <h2 className="text-xl font-extrabold text-slate-900">
-                      {isPositive
-                        ? 'Agradecemos a sua avaliação!'
-                        : 'Obrigado pelo seu feedback sincero!'}
-                    </h2>
-                    <p className="text-xs text-slate-500 leading-relaxed max-w-sm mx-auto">
-                      {isPositive
-                        ? 'A sua opinião é fundamental para mantermos a excelência do nosso espaço.'
-                        : 'A gerência do estabelecimento foi informada e analisará as suas observações com máxima prioridade.'}
-                    </p>
-                  </div>
+              {shouldShowRecoveryCoupon && (
+                <div className="pt-2">
+                  <RecoveryCouponCard
+                    business={business}
+                    customerName={customerName.trim()}
+                    config={{
+                      title: business.recoveryCouponTitle || (business as any).recovery_coupon_title,
+                      offer: business.recoveryCouponOffer || (business as any).recovery_coupon_offer,
+                      code: business.recoveryCouponCode || (business as any).recovery_coupon_code,
+                      validityDays:
+                        business.recoveryCouponValidityDays ??
+                        (business as any).recovery_coupon_validity_days,
+                      rules: business.recoveryCouponRules || (business as any).recovery_coupon_rules,
+                      bannerUrl: effectiveBannerUrl,
+                      bannerType: effectiveBannerType
+                    }}
+                    notchBgClass="bg-white"
+                    hideBannerImage={hasThinBanner}
+                  />
+                </div>
+              )}
 
-                  {shouldShowRecoveryCoupon && (
-                    <div className="pt-2">
-                      <RecoveryCouponCard
-                        business={business}
-                        customerName={customerName.trim()}
-                        config={{
-                          title: business.recoveryCouponTitle,
-                          offer: business.recoveryCouponOffer,
-                          code: business.recoveryCouponCode,
-                          validityDays: business.recoveryCouponValidityDays,
-                          rules: business.recoveryCouponRules,
-                          bannerUrl: business.recoveryBannerUrl,
-                          bannerType: business.recoveryBannerType
-                        }}
-                        notchBgClass="bg-white"
-                        hideBannerImage={hasThinBanner}
-                      />
-                    </div>
-                  )}
-
-                  {isPositive && business.googleReviewUrl && (
-                    <div className="pt-2">
-                      <a
-                        href={
-                          business.googleReviewUrl.startsWith('http')
-                            ? business.googleReviewUrl
-                            : `https://${business.googleReviewUrl}`
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center gap-2 py-3 px-6 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-2xl text-xs transition shadow-md shadow-indigo-200"
-                      >
-                        <span>Avaliar também no Google</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    </div>
-                  )}
-                </motion.div>
-              );
-            })()
+              {isPositiveCompleted && business.googleReviewUrl && (
+                <div className="pt-2">
+                  <a
+                    href={
+                      business.googleReviewUrl.startsWith('http')
+                        ? business.googleReviewUrl
+                        : `https://${business.googleReviewUrl}`
+                    }
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-2 py-3 px-6 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-2xl text-xs transition shadow-md shadow-indigo-200"
+                  >
+                    <span>Avaliar também no Google</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              )}
+            </motion.div>
           )}
         </AnimatePresence>
       </div>
