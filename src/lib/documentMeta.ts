@@ -53,13 +53,18 @@ function setOrCreateMetaTag(attr: 'name' | 'property', key: string, content: str
  * Updates document title, favicon (<link rel="icon"> & <link rel="apple-touch-icon">),
  * and meta description dynamically for the public review page of a business.
  */
-export function applyBusinessDocumentMeta(business: Business) {
+export function applyBusinessDocumentMeta(
+  business: Business,
+  options?: { isCustomDomain?: boolean }
+) {
   if (typeof document === 'undefined' || !business) return;
 
   const businessName = (business.name || 'Estabelecimento').trim();
   const segment = (business.category || 'Comércio & Serviços').trim();
 
-  const title = `${businessName} • Avaliação Oficial`;
+  const title = options?.isCustomDomain
+    ? `Avalie ${businessName}`
+    : `${businessName} • Avaliação Oficial`;
   const description = `Avalie a sua experiência em ${businessName} (${segment}). A sua opinião é muito importante para nós.`;
 
   document.title = title;

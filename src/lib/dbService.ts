@@ -10,7 +10,7 @@ import {
   PlatformSettings
 } from '../types/index.ts';
 import { supabase, uploadBusinessLogo } from './supabase.ts';
-import { slugify } from './urlHelper.ts';
+import { slugify, normalizeCustomDomain } from './urlHelper.ts';
 import { fetchGlobalCloudData, pushGlobalCloudData } from './cloudSync.ts';
 import {
   REGISTERED_BUSINESSES as INITIAL_BIZ,
@@ -157,6 +157,10 @@ function mergeBusinessLists(...lists: Business[][]): Business[] {
           id: existing.id,
           name: winner.name || loser.name,
           slug: winner.slug || loser.slug,
+          customDomain:
+            winner.customDomain !== undefined
+              ? normalizeCustomDomain(winner.customDomain) || undefined
+              : normalizeCustomDomain(loser.customDomain) || undefined,
           logoUrl: winner.logoUrl || loser.logoUrl || '',
           googleReviewUrl: winner.googleReviewUrl || loser.googleReviewUrl || '',
           phone: winner.phone || loser.phone || '',
@@ -205,10 +209,12 @@ export async function uploadImage(file: File, businessId?: string): Promise<stri
 // BUSINESSES / MERCHANTS SERVICE
 // ==========================================
 function mapBusinessRow(row: any): Business {
+  const cleanDomain = normalizeCustomDomain(row.custom_domain || row.customDomain);
   return {
     id: String(row.id || ''),
     name: String(row.name || row.business_name || row.title || ''),
     slug: String(row.slug || normalizeKey(row.name || String(row.id || ''))),
+    customDomain: cleanDomain || undefined,
     category: row.category || 'Comércio & Serviços',
     address: row.address || '',
     phone: row.phone || row.whatsapp || '',
@@ -548,6 +554,72 @@ export async function getBusinessBySlug(slug: string): Promise<Business | null> 
   return localMatch || null;
 }
 
+export async function getBusinessByCustomDomain(hostname: string): Promise<Business | null> {
+  const cleanHost = normalizeCustomDomain(hostname);
+  if (!cleanHost) return null;
+
+  // 1. PRIMARY SINGLE SOURCE OF TRUTH: SUPABASE (custom_domain = hostname)
+  try {
+    const { data: exactRows, error: exactErr } = await supabase
+      .from('businesses')
+      .select('*')
+      .ilike('custom_domain', cleanHost);
+
+    if (!exactErr && Array.isArray(exactRows) && exactRows.length > 0) {
+      const mapped = mapBusinessRow(exactRows[0]);
+      return mapped;
+    }
+
+    // Fallback scan over all rows in case stored domain includes protocol/www/slash
+    const { data: allRows, error: allErr } = await supabase.from('businesses').select('*');
+    if (!allErr && Array.isArray(allRows) && allRows.length > 0) {
+      const mappedList = allRows.map(mapBusinessRow);
+      const matched = mappedList.find(
+        (b) => b.customDomain && normalizeCustomDomain(b.customDomain) === cleanHost
+      );
+      if (matched) {
+        runtimeBusinesses = mergeBusinessLists(mappedList);
+        saveCachedBusinesses(runtimeBusinesses);
+        return matched;
+      }
+    }
+  } catch (err) {
+    console.warn('[getBusinessByCustomDomain Supabase warning]:', err);
+  }
+
+  // 2. Fallback: Server REST API
+  try {
+    const apiRes = await fetch(`/api/businesses?_v=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
+    const contentType = apiRes?.headers?.get('content-type') || '';
+    if (apiRes && apiRes.ok && contentType.includes('application/json')) {
+      const apiData = await apiRes.json();
+      if (Array.isArray(apiData)) {
+        const matched = apiData
+          .map(mapBusinessRow)
+          .find((b) => b.customDomain && normalizeCustomDomain(b.customDomain) === cleanHost);
+        if (matched) return matched;
+      }
+    }
+  } catch {}
+
+  // 3. Fallback: Global Cloud Sync + Local cache
+  try {
+    const cloudData = await fetchGlobalCloudData(true);
+    if (cloudData && Array.isArray(cloudData.businesses)) {
+      const matched = cloudData.businesses
+        .map(mapBusinessRow)
+        .find((b) => b.customDomain && normalizeCustomDomain(b.customDomain) === cleanHost);
+      if (matched) return matched;
+    }
+  } catch {}
+
+  const mergedLocal = mergeBusinessLists(runtimeBusinesses, readCachedBusinesses(), [...INITIAL_BIZ]);
+  const localMatch = mergedLocal.find(
+    (b) => b.customDomain && normalizeCustomDomain(b.customDomain) === cleanHost
+  );
+  return localMatch || null;
+}
+
 export async function getBusinessById(id: string): Promise<Business | null> {
   return getBusinessBySlug(id);
 }
@@ -582,10 +654,13 @@ export async function addBusiness(data: Omit<Business, 'id' | 'createdAt' | 'upd
       ? data.ownerId.trim()
       : `owner_${uniqueSlug}_${Date.now().toString(36).slice(-4)}`;
 
+  const cleanCustomDomain = normalizeCustomDomain(data.customDomain);
+
   const newBiz: Business = {
     ...data,
     id,
     slug: uniqueSlug,
+    customDomain: cleanCustomDomain || undefined,
     category: data.category || 'Comércio & Serviços',
     phone: data.phone || '',
     email: data.email || `${uniqueSlug}@reputaflow.com`,
@@ -722,6 +797,7 @@ export async function addBusiness(data: Omit<Business, 'id' | 'createdAt' | 'upd
     id,
     name: newBiz.name,
     slug: newBiz.slug,
+    custom_domain: cleanCustomDomain || null,
     category: newBiz.category,
     address: newBiz.address || '',
     phone: newBiz.phone || '',
@@ -774,6 +850,10 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
   if (data.logoUrl !== undefined) dbUpdates.logo_url = data.logoUrl || null;
   if (data.bannerUrl !== undefined) dbUpdates.banner_url = data.bannerUrl || null;
   if (data.planId !== undefined) dbUpdates.plan_id = data.planId;
+  if (data.customDomain !== undefined) {
+    const cleanDomain = normalizeCustomDomain(data.customDomain);
+    dbUpdates.custom_domain = cleanDomain || null;
+  }
 
   let cleanSlug = existingSlug;
   if (data.slug !== undefined && String(data.slug).trim()) {
@@ -841,6 +921,11 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
   }
 
   // 2. Atualizar estado em memória e localStorage (apenas após confirmação do Supabase, garantindo que não há reversão)
+  const normalizedCustomDomainForState =
+    data.customDomain !== undefined
+      ? normalizeCustomDomain(data.customDomain) || undefined
+      : undefined;
+
   let updatedRecord: Business | null = null;
   runtimeBusinesses = currentAll.map((b) => {
     if (b.id === establishmentId) {
@@ -850,6 +935,8 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
         id: b.id,
         name: dbUpdates.name || b.name,
         slug: cleanSlug || b.slug,
+        customDomain:
+          data.customDomain !== undefined ? normalizedCustomDomainForState : b.customDomain,
         ownerId: b.ownerId,
         status: safeStatus,
         createdAt: b.createdAt,
@@ -867,6 +954,8 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
       id: establishmentId,
       name: dbUpdates.name || existing.name,
       slug: cleanSlug || existing.slug,
+      customDomain:
+        data.customDomain !== undefined ? normalizedCustomDomainForState : existing.customDomain,
       status: safeStatus,
       updatedAt: now
     };

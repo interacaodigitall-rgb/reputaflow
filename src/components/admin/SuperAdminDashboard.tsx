@@ -47,7 +47,14 @@ import {
   uploadImage,
   isMatchingBusiness
 } from '../../lib/dbService';
-import { getPublicReviewUrl, slugify, normalizeGoogleReviewUrl, convertGoogleMapsToReviewUrl } from '../../lib/urlHelper';
+import {
+  getPublicReviewUrl,
+  getMerchantReviewUrl,
+  normalizeCustomDomain,
+  slugify,
+  normalizeGoogleReviewUrl,
+  convertGoogleMapsToReviewUrl
+} from '../../lib/urlHelper';
 import { QrCodeModal } from '../common/QrCodeModal';
 import { BusinessLogo } from '../common/BusinessLogo';
 import { NfcPlatesManagement } from './NfcPlatesManagement';
@@ -100,6 +107,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             id: String(row.id),
             name: String(row.name || 'Comércio Sem Nome'),
             slug: String(row.slug || '').toLowerCase(),
+            customDomain: normalizeCustomDomain(row.custom_domain || row.customDomain) || undefined,
             category: String(row.category || 'Comércio & Serviços'),
             phone: String(row.phone || ''),
             email: String(row.email || ''),
@@ -163,6 +171,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newBizName, setNewBizName] = useState('');
   const [newBizSlug, setNewBizSlug] = useState('');
+  const [newBizCustomDomain, setNewBizCustomDomain] = useState('');
   const [isSlugManuallyEdited, setIsSlugManuallyEdited] = useState(false);
   const [newBizCategory, setNewBizCategory] = useState('');
   const [newBizPhone, setNewBizPhone] = useState('');
@@ -233,6 +242,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [editingBusiness, setEditingBusiness] = useState<Business | null>(null);
   const [editBizName, setEditBizName] = useState('');
   const [editBizSlug, setEditBizSlug] = useState('');
+  const [editBizCustomDomain, setEditBizCustomDomain] = useState('');
   const [editBizCategory, setEditBizCategory] = useState('');
   const [editBizPhone, setEditBizPhone] = useState('');
   const [editBizEmail, setEditBizEmail] = useState('');
@@ -249,6 +259,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     setEditingBusiness(biz);
     setEditBizName(biz.name);
     setEditBizSlug(biz.slug);
+    setEditBizCustomDomain(biz.customDomain || '');
     setEditBizCategory(biz.category || '');
     setEditBizPhone(biz.phone || '');
     setEditBizEmail(biz.email || '');
@@ -314,10 +325,13 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         if (norm.url) normalizedGoogleUrl = norm.url;
       }
 
-      // PASSO 1: BLINDAGEM DO PAYLOAD DE UPDATE (inclui explicitamente name e slug)
+      const cleanCustomDomain = normalizeCustomDomain(editBizCustomDomain);
+
+      // PASSO 1: BLINDAGEM DO PAYLOAD DE UPDATE (inclui explicitamente name, slug e customDomain)
       const payload: Partial<Business> = {
         name: cleanName,
         slug: cleanSlug,
+        customDomain: cleanCustomDomain,
         category: editBizCategory.trim() || 'Comércio & Serviços',
         phone: editBizPhone.trim(),
         email: editBizEmail.trim(),
@@ -337,6 +351,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         id: editingBusiness.id,
         name: cleanName,
         slug: cleanSlug,
+        customDomain: cleanCustomDomain || undefined,
         updatedAt: new Date().toISOString()
       };
 
@@ -402,11 +417,13 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   }, [effectiveBusinesses, allReviews, allCustomers, allRecoveryCases]);
 
   const filteredBusinesses = useMemo(() => {
+    const q = searchBiz.toLowerCase();
     return effectiveBusinesses.filter(
       (b) =>
-        b.name.toLowerCase().includes(searchBiz.toLowerCase()) ||
-        (b.email || '').toLowerCase().includes(searchBiz.toLowerCase()) ||
-        b.slug.toLowerCase().includes(searchBiz.toLowerCase())
+        b.name.toLowerCase().includes(q) ||
+        (b.email || '').toLowerCase().includes(q) ||
+        b.slug.toLowerCase().includes(q) ||
+        (b.customDomain || '').toLowerCase().includes(q)
     );
   }, [effectiveBusinesses, searchBiz]);
 
@@ -438,9 +455,12 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       const finalEmail = (newBizEmail.trim() || `${finalSlug}@reputaflow.com`).toLowerCase();
       const ownerId = currentUser?.uid || `owner_${finalSlug}_${Date.now().toString(36).slice(-4)}`;
 
+      const cleanCustomDomain = normalizeCustomDomain(newBizCustomDomain);
+
       const businessData: Omit<Business, 'id'> = {
         name: newBizName.trim(),
         slug: finalSlug,
+        customDomain: cleanCustomDomain || undefined,
         category: newBizCategory.trim() || 'Comércio & Serviços',
         phone: newBizPhone.trim(),
         email: finalEmail,
@@ -468,6 +488,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       setShowCreateModal(false);
       setNewBizName('');
       setNewBizSlug('');
+      setNewBizCustomDomain('');
       setIsSlugManuallyEdited(false);
       setNewBizCategory('');
       setNewBizPhone('');
@@ -752,6 +773,14 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                           <div>
                             <div className="font-bold text-slate-900">{b.name}</div>
                             <div className="text-[11px] text-slate-400 font-mono">?b={b.slug}</div>
+                            {b.customDomain && (
+                              <div className="mt-1">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[10px] font-mono font-semibold">
+                                  <span aria-hidden="true">🌐</span>
+                                  <span>{b.customDomain}</span>
+                                </span>
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -793,7 +822,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                           {/* Copiar Link de Avaliação */}
                           <button
                             onClick={() => {
-                              const url = getPublicReviewUrl(b.slug || b.id);
+                              const url = getMerchantReviewUrl(b);
                               navigator.clipboard.writeText(url);
                               setCopiedBizId(b.id);
                               setTimeout(() => setCopiedBizId(null), 2500);
@@ -823,7 +852,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
                           {/* Abrir Link em Nova Aba */}
                           <a
-                            href={getPublicReviewUrl(b.slug || b.id)}
+                            href={getMerchantReviewUrl(b)}
                             target="_blank"
                             rel="noopener noreferrer"
                             title="Abrir página de avaliação em nova aba"
@@ -1138,6 +1167,27 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     <option value="plan_enterprise">Enterprise (R$ 399)</option>
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Domínio Personalizado de Avaliação <span className="font-normal text-slate-400">(opcional)</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: avalie.thesixbarber.com"
+                  value={newBizCustomDomain}
+                  onChange={(e) => setNewBizCustomDomain(e.target.value)}
+                  onBlur={() => {
+                    if (newBizCustomDomain.trim()) {
+                      setNewBizCustomDomain(normalizeCustomDomain(newBizCustomDomain));
+                    }
+                  }}
+                  className="w-full text-xs p-2.5 rounded-xl border border-slate-200 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                />
+                <span className="block text-[10px] text-slate-400 mt-0.5">
+                  Abre diretamente a página de avaliação deste comércio sem precisar de ?b=slug.
+                </span>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1567,6 +1617,27 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               </div>
 
               <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Domínio Personalizado de Avaliação <span className="font-normal text-slate-400">(opcional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={editBizCustomDomain}
+                  onChange={(e) => setEditBizCustomDomain(e.target.value)}
+                  onBlur={() => {
+                    if (editBizCustomDomain.trim()) {
+                      setEditBizCustomDomain(normalizeCustomDomain(editBizCustomDomain));
+                    }
+                  }}
+                  placeholder="Ex: avalie.thesixbarber.com"
+                  className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none font-mono"
+                />
+                <span className="block text-[10px] text-slate-400 mt-0.5">
+                  Domínio configurado na Vercel para abrir diretamente a página de avaliação deste estabelecimento.
+                </span>
+              </div>
+
+              <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">URL do Logótipo</label>
                 <input
                   type="url"
@@ -1615,7 +1686,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           business={qrModalBiz}
           onClose={() => setQrModalBiz(null)}
           onOpenReviewPreview={() => {
-            window.open(getPublicReviewUrl(qrModalBiz.slug || qrModalBiz.id), '_blank');
+            window.open(getMerchantReviewUrl(qrModalBiz), '_blank');
             setQrModalBiz(null);
           }}
         />

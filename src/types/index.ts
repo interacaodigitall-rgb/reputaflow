@@ -17,6 +17,7 @@ export interface Business {
   id: string;
   name: string;
   slug: string;
+  customDomain?: string;
   category?: string;
   logoUrl?: string;
   bannerUrl?: string;

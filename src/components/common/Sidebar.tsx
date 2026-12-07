@@ -13,7 +13,6 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { BrandLogo, BrandWordmark, BRAND_ICON_URL } from './BrandLogo';
 import { BusinessLogo } from './BusinessLogo';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   activeTab: string;
@@ -65,17 +64,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Brand & Establishment Switcher */}
         <div className="p-5 space-y-5">
           {/* Brand Header */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <BrandLogo size="md" variant="light" />
-              <div className="flex flex-col">
-                <BrandWordmark className="text-base" />
-                <span className="block text-[9px] uppercase tracking-widest text-gray-400 font-bold mt-0.5">
-                  SaaS Multiempresa
-                </span>
-              </div>
+          <div className="flex items-center gap-3">
+            <BrandLogo size="md" variant="light" />
+            <div className="flex flex-col min-w-0">
+              <BrandWordmark className="text-base" />
+              <span className="block text-[9px] uppercase tracking-widest text-gray-400 font-bold mt-0.5 truncate">
+                SaaS Multiempresa
+              </span>
             </div>
-            <PWAInstallButton />
           </div>
 
           {/* Business Selector or Merchant Badge */}

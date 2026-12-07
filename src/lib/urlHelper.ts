@@ -3,14 +3,68 @@
  * consistently across desktop, mobile devices, QR code scanners, and preview environments.
  */
 
-export function getPublicReviewUrl(slugOrId: string): string {
+export function normalizeCustomDomain(raw?: string | null): string {
+  if (!raw) return '';
+  return String(raw)
+    .toLowerCase()
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/^www\./i, '')
+    .replace(/\/.*$/, '')
+    .replace(/\/+$/, '')
+    .trim();
+}
+
+export function isDefaultPlatformDomain(hostnameRaw?: string | null): boolean {
+  const host = normalizeCustomDomain(hostnameRaw);
+  if (!host) return true;
+  if (
+    host === 'google-avalia.vercel.app' ||
+    host === 'glowfyreput.vercel.app' ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.vercel.app') ||
+    host.endsWith('.run.app') ||
+    host.endsWith('.web.app') ||
+    host.endsWith('.firebaseapp.com')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function getCustomDomainHostname(): string | null {
+  if (typeof window === 'undefined' || !window.location?.hostname) return null;
+  const host = window.location.hostname.toLowerCase().replace(/^www\./, '').trim();
+  if (!host || isDefaultPlatformDomain(host)) return null;
+  return host;
+}
+
+export function getPublicReviewUrl(slugOrId: string, customDomain?: string | null): string {
+  const cleanDomain = normalizeCustomDomain(customDomain);
+  if (cleanDomain) {
+    return `https://${cleanDomain}`;
+  }
+
   if (!slugOrId) return typeof window !== 'undefined' ? window.location.origin : '';
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  const cleanOrigin = origin ? origin.replace(/\/+$/, '') : '';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://google-avalia.vercel.app';
+  const cleanOrigin = origin ? origin.replace(/\/+$/, '') : 'https://google-avalia.vercel.app';
   const clean = slugOrId.trim();
 
-  return `${cleanOrigin}/r/${encodeURIComponent(clean)}`;
+  return `${cleanOrigin}/?b=${encodeURIComponent(clean)}`;
+}
+
+export function getMerchantReviewUrl(
+  business?: { slug?: string; id?: string; customDomain?: string | null; custom_domain?: string | null } | null
+): string {
+  if (!business) return typeof window !== 'undefined' ? window.location.origin : '';
+  const cleanDomain = normalizeCustomDomain(business.customDomain || business.custom_domain);
+  if (cleanDomain) {
+    return `https://${cleanDomain}`;
+  }
+  return getPublicReviewUrl(business.slug || business.id || '');
 }
 
 export function getNfcRedirectUrl(plateId: string): string {

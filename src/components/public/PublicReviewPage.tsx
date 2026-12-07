@@ -19,6 +19,7 @@ import {
 import { Business } from '../../types';
 import {
   getBusinessBySlug,
+  getBusinessByCustomDomain,
   submitReview,
   submitFeedbackAndRecovery,
   getLocalBusinesses,
@@ -35,12 +36,14 @@ export const revalidate = 0;
 interface PublicReviewPageProps {
   slug?: string;
   businessOverride?: Business | null;
+  isCustomDomain?: boolean;
   onBackToApp?: () => void;
 }
 
 export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
   slug = '',
   businessOverride,
+  isCustomDomain = false,
   onBackToApp
 }) => {
   // PASSO 3: ISOLAMENTO MULTI-TENANT - Lê o slug exclusivamente a partir do parâmetro atual da URL (ou prop direta)
@@ -138,6 +141,12 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
     fetchBusiness();
 
     const handleUpdate = () => {
+      if (isCustomDomain && typeof window !== 'undefined' && window.location?.hostname) {
+        getBusinessByCustomDomain(window.location.hostname).then((b) => {
+          if (b) setBusiness(b);
+        });
+        return;
+      }
       const currentSlug = (extractReviewSlug() || slug || '').trim();
       if (currentSlug) {
         getBusinessBySlug(currentSlug).then((b) => {
@@ -153,14 +162,14 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
       window.removeEventListener('reputaflow_businesses_updated', handleUpdate);
       clearInterval(interval);
     };
-  }, [activeSlug, businessOverride]);
+  }, [activeSlug, businessOverride, isCustomDomain]);
 
   // Atualiza dinamicamente título da aba, favicon (logo_url) e meta description do estabelecimento
   useEffect(() => {
     if (business) {
-      applyBusinessDocumentMeta(business);
+      applyBusinessDocumentMeta(business, { isCustomDomain });
     }
-  }, [business?.id, business?.name, business?.category, business?.logoUrl]);
+  }, [business?.id, business?.name, business?.category, business?.logoUrl, isCustomDomain]);
 
   // Restaura título e favicon padrão da plataforma ao sair da página pública
   useEffect(() => {

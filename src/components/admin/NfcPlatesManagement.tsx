@@ -26,7 +26,7 @@ import {
   linkNfcPlate,
   extractPlateNumber
 } from '../../lib/nfcService';
-import { getNfcRedirectUrl, getPublicReviewUrl } from '../../lib/urlHelper';
+import { getNfcRedirectUrl, getMerchantReviewUrl } from '../../lib/urlHelper';
 import { BusinessLogo } from '../common/BusinessLogo';
 
 interface NfcPlatesManagementProps {
@@ -200,8 +200,20 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
     }
   };
 
+  const resolvePlateShareUrl = (plate: NfcPlate): string => {
+    const linkedBiz = businesses.find(
+      (b) =>
+        (plate.merchant_id && b.id === plate.merchant_id) ||
+        (plate.merchant_slug && b.slug.toLowerCase() === plate.merchant_slug.toLowerCase())
+    );
+    if (linkedBiz?.customDomain) {
+      return getMerchantReviewUrl(linkedBiz);
+    }
+    return getNfcRedirectUrl(plate.id);
+  };
+
   const handleCopyPlateUrl = (plate: NfcPlate) => {
-    const url = getNfcRedirectUrl(plate.id);
+    const url = resolvePlateShareUrl(plate);
     navigator.clipboard.writeText(url);
     setCopiedId(plate.id);
     showToastMessage(`Link da placa #${plate.id} copiado: ${url}`, 'success');
@@ -258,7 +270,7 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
 
         ctx.fillStyle = '#5F6368';
         ctx.font = '13px monospace';
-        ctx.fillText(getNfcRedirectUrl(plate.id), canvas.width / 2, 598);
+        ctx.fillText(resolvePlateShareUrl(plate), canvas.width / 2, 598);
 
         ctx.fillStyle = '#202124';
         ctx.font = 'bold 14px Inter, Roboto, sans-serif';
@@ -456,8 +468,12 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
             );
             const merchantName = linkedBiz?.name || plate.merchant_name;
             const merchantSlug = linkedBiz?.slug || plate.merchant_slug;
-            const qrUrl = getNfcRedirectUrl(plate.id);
-            const targetUrl = merchantSlug ? getPublicReviewUrl(merchantSlug) : null;
+            const qrUrl = resolvePlateShareUrl(plate);
+            const targetUrl = linkedBiz
+              ? getMerchantReviewUrl(linkedBiz)
+              : merchantSlug
+              ? getMerchantReviewUrl({ slug: merchantSlug })
+              : null;
             const isCopied = copiedId === plate.id;
 
             return (
@@ -540,12 +556,12 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
                       <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
                         Comércio Vinculado
                       </div>
-                      {isAssigned && merchantSlug ? (
+                      {isAssigned && (linkedBiz?.customDomain || merchantSlug) ? (
                         <div
                           className="font-mono text-[11px] text-[#137333] font-semibold truncate select-all"
                           title={targetUrl || ''}
                         >
-                          /r/{merchantSlug}
+                          {linkedBiz?.customDomain ? `🌐 ${linkedBiz.customDomain}` : `?b=${merchantSlug}`}
                         </div>
                       ) : (
                         <div className="text-[11px] text-gray-400 italic">
@@ -857,13 +873,13 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
                   {previewPlate.merchant_name || `Placa #${previewPlate.id}`}
                 </h3>
                 <p className="text-xs text-gray-500 font-mono break-all">
-                  {getNfcRedirectUrl(previewPlate.id)}
+                  {resolvePlateShareUrl(previewPlate)}
                 </p>
               </div>
               <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 inline-block">
                 <QRCodeSVG
                   id={`modal-plate-qr-${previewPlate.id}`}
-                  value={getNfcRedirectUrl(previewPlate.id)}
+                  value={resolvePlateShareUrl(previewPlate)}
                   size={210}
                   level="H"
                   includeMargin={true}

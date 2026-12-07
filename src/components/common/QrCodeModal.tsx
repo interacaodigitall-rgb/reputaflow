@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { X, Download, Copy, ExternalLink, QrCode, Check, Smartphone, CheckCircle } from 'lucide-react';
 import { Business } from '../../types';
-import { getPublicReviewUrl, getNfcRedirectUrl } from '../../lib/urlHelper';
+import { getMerchantReviewUrl, getNfcRedirectUrl } from '../../lib/urlHelper';
 
 interface QrCodeModalProps {
   business: Business | null;
@@ -16,14 +16,15 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
   onOpenReviewPreview
 }) => {
   const [copied, setCopied] = useState(false);
-  const [useQrRoute, setUseQrRoute] = useState(true);
+  const hasCustomDomain = Boolean(business?.customDomain);
+  const [useQrRoute, setUseQrRoute] = useState(!hasCustomDomain);
 
   if (!business) return null;
 
   const merchantSlug = business.slug || business.id;
   const qrRedirectUrl = getNfcRedirectUrl(merchantSlug);
-  const directReviewUrl = getPublicReviewUrl(merchantSlug);
-  const currentQrUrl = useQrRoute ? qrRedirectUrl : directReviewUrl;
+  const directReviewUrl = getMerchantReviewUrl(business);
+  const currentQrUrl = hasCustomDomain ? (useQrRoute ? qrRedirectUrl : directReviewUrl) : (useQrRoute ? qrRedirectUrl : directReviewUrl);
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(currentQrUrl);
@@ -115,11 +116,22 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
 
           <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-xs font-bold mt-1">
             <CheckCircle className="w-3.5 h-3.5" />
-            <span>QR Exclusivo Ativo • /{merchantSlug}</span>
+            <span>
+              {hasCustomDomain ? `Domínio Oficial • ${business.customDomain}` : `QR Exclusivo Ativo • ?b=${merchantSlug}`}
+            </span>
           </div>
         </div>
 
         <div className="flex items-center justify-center gap-2 bg-slate-100 p-1.5 rounded-xl text-xs font-semibold">
+          <button
+            onClick={() => setUseQrRoute(false)}
+            className={`flex-1 py-1.5 px-2 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
+              !useQrRoute ? 'bg-white text-indigo-600 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>{hasCustomDomain ? 'Domínio Próprio' : `Link Direto (?b=${merchantSlug})`}</span>
+          </button>
           <button
             onClick={() => setUseQrRoute(true)}
             className={`flex-1 py-1.5 px-2 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
@@ -128,15 +140,6 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
           >
             <Smartphone className="w-3.5 h-3.5" />
             <span>Rota QR (/qr/{merchantSlug})</span>
-          </button>
-          <button
-            onClick={() => setUseQrRoute(false)}
-            className={`flex-1 py-1.5 px-2 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
-              !useQrRoute ? 'bg-white text-indigo-600 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>Rota Direta (/r/{merchantSlug})</span>
           </button>
         </div>
 

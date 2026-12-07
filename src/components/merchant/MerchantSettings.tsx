@@ -33,7 +33,7 @@ import { NfcPlate } from '../../types/nfc';
 import { updateBusiness, uploadImage } from '../../lib/dbService';
 import { supabase, uploadBusinessLogo } from '../../lib/supabase';
 import {
-  getPublicReviewUrl,
+  getMerchantReviewUrl,
   getNfcRedirectUrl,
   normalizeGoogleReviewUrl,
   convertGoogleMapsToReviewUrl,
@@ -105,7 +105,9 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
   // Dynamic linked NFC / QR Plate state
   const [linkedPlate, setLinkedPlate] = useState<NfcPlate | null>(null);
   const [loadingPlate, setLoadingPlate] = useState(true);
-  const [qrMode, setQrMode] = useState<'plate' | 'direct'>('plate');
+  const [qrMode, setQrMode] = useState<'plate' | 'direct'>(() =>
+    business.customDomain ? 'direct' : 'direct'
+  );
 
   // Smart Google Link Converter states & handlers (Passo 1)
   const [convertingGoogleLink, setConvertingGoogleLink] = useState(false);
@@ -209,7 +211,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
   }, [business.id, business.slug]);
 
   const activeMerchantSlug = slugify(slug) || business.slug || business.id;
-  const publicReviewUrl = getPublicReviewUrl(activeMerchantSlug);
+  const publicReviewUrl = getMerchantReviewUrl({ ...business, slug: activeMerchantSlug });
   const plateQrUrl = getNfcRedirectUrl(activeMerchantSlug);
   const currentQrUrl = qrMode === 'plate' ? plateQrUrl : publicReviewUrl;
 
@@ -975,6 +977,17 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
               <div className="flex gap-1.5 pt-1">
                 <button
                   type="button"
+                  onClick={() => setQrMode('direct')}
+                  className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                    qrMode === 'direct'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {business.customDomain ? `Domínio (${business.customDomain})` : `Link Direto (?b=${activeMerchantSlug})`}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setQrMode('plate')}
                   className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
                     qrMode === 'plate'
@@ -983,17 +996,6 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                   }`}
                 >
                   Rota QR (/qr/{activeMerchantSlug})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQrMode('direct')}
-                  className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
-                    qrMode === 'direct'
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  Rota Direta (/r/{activeMerchantSlug})
                 </button>
               </div>
             </div>

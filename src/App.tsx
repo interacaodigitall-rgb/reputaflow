@@ -30,12 +30,19 @@ import {
   subscribeRecoveryCases,
   subscribeInteractions,
   getPlans,
-  getPlatformSettings
+  getPlatformSettings,
+  getBusinessByCustomDomain
 } from './lib/dbService';
-import { extractReviewSlug, extractNfcPlateId, extractSlugFromUrl, getPublicReviewUrl } from './lib/urlHelper';
+import {
+  extractReviewSlug,
+  extractNfcPlateId,
+  extractSlugFromUrl,
+  getPublicReviewUrl,
+  getCustomDomainHostname
+} from './lib/urlHelper';
 import { findFastNfcPlate } from './lib/nfcService';
-import { restoreDefaultDocumentMeta } from './lib/documentMeta';
-import { ArrowLeft, ShieldAlert, Store, Plus } from 'lucide-react';
+import { restoreDefaultDocumentMeta, applyBusinessDocumentMeta } from './lib/documentMeta';
+import { ArrowLeft, ShieldAlert, Store, Plus, Globe } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
@@ -422,7 +429,87 @@ function MainAppContent() {
   );
 }
 
+function CustomDomainReviewView({ hostname }: { hostname: string }) {
+  const [business, setBusiness] = useState<Business | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let isMounted = true;
+    const resolveDomain = async () => {
+      setLoading(true);
+      try {
+        const found = await getBusinessByCustomDomain(hostname);
+        if (isMounted) {
+          setBusiness(found);
+          if (found) {
+            applyBusinessDocumentMeta(found, { isCustomDomain: true });
+          }
+        }
+      } catch (err) {
+        console.warn('[CustomDomainReviewView lookup error]:', err);
+      } finally {
+        if (isMounted) setLoading(false);
+      }
+    };
+
+    resolveDomain();
+    return () => {
+      isMounted = false;
+    };
+  }, [hostname]);
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-gradient-to-b from-slate-100/70 via-white to-slate-50 flex flex-col justify-center items-center py-8 px-4 sm:px-6 font-sans">
+        <div className="max-w-md w-full bg-white rounded-3xl shadow-xl shadow-slate-200/60 border border-slate-100 p-8 space-y-6 animate-pulse">
+          <div className="w-20 h-20 bg-slate-200 rounded-2xl mx-auto"></div>
+          <div className="h-6 bg-slate-200 rounded-xl w-3/4 mx-auto"></div>
+          <div className="h-4 bg-slate-100 rounded-lg w-1/2 mx-auto"></div>
+          <div className="pt-6 border-t border-slate-100 flex justify-center gap-3">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="w-10 h-10 bg-slate-200 rounded-full"></div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!business) {
+    return (
+      <div className="min-h-screen bg-gradient-to-b from-slate-100/70 via-white to-slate-50 flex flex-col justify-center items-center py-8 px-4 sm:px-6 font-sans">
+        <div className="max-w-md w-full bg-white rounded-3xl shadow-xl shadow-slate-200/60 border border-slate-200/80 p-8 text-center space-y-5">
+          <div className="w-16 h-16 bg-slate-100 text-slate-600 rounded-2xl flex items-center justify-center mx-auto border border-slate-200">
+            <Globe className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-lg sm:text-xl font-extrabold text-slate-900">
+              Domínio não associado
+            </h1>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Este domínio ainda não foi associado a nenhum estabelecimento.
+            </p>
+            <p className="text-xs font-mono text-slate-400 pt-1">{hostname}</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <PublicReviewPage
+      key={business.id}
+      slug={business.slug}
+      businessOverride={business}
+      isCustomDomain={true}
+      onBackToApp={undefined}
+    />
+  );
+}
+
 export default function App() {
+  const [customDomainHost] = useState<string | null>(() => getCustomDomainHostname());
+
   const [nfcId, setNfcId] = useState<string | null>(() => {
     const rawNfc = extractNfcPlateId();
     if (rawNfc) {
@@ -448,6 +535,8 @@ export default function App() {
   });
 
   useEffect(() => {
+    if (customDomainHost) return;
+
     const handleUrl = () => {
       const nid = extractNfcPlateId();
       if (nid) {
@@ -477,7 +566,12 @@ export default function App() {
       window.removeEventListener('popstate', handleUrl);
       window.removeEventListener('hashchange', handleUrl);
     };
-  }, []);
+  }, [customDomainHost]);
+
+  // 100% Custom Domain Auto-Resolution (Oculta totalmente Login e Painel Admin)
+  if (customDomainHost) {
+    return <CustomDomainReviewView hostname={customDomainHost} />;
+  }
 
   // 100% Public & Anonymous NFC QR Redirect (No Auth Required)
   if (nfcId) {

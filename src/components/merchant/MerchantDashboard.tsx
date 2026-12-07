@@ -16,7 +16,7 @@ import {
   Building
 } from 'lucide-react';
 import { Business, Review, Customer, RecoveryCase, Feedback } from '../../types';
-import { getPublicReviewUrl } from '../../lib/urlHelper';
+import { getMerchantReviewUrl } from '../../lib/urlHelper';
 import { BusinessLogo } from '../common/BusinessLogo';
 
 interface MerchantDashboardProps {
@@ -90,7 +90,7 @@ export const MerchantDashboard: React.FC<MerchantDashboardProps> = ({
     };
   }, [reviews, recoveryCases]);
 
-  const publicReviewUrl = getPublicReviewUrl(business.slug || business.id);
+  const publicReviewUrl = getMerchantReviewUrl(business);
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(publicReviewUrl);
