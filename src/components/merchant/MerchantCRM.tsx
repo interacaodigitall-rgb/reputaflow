@@ -7,20 +7,26 @@ import {
   Star,
   Phone,
   Mail,
-  Calendar,
   MessageCircle,
-  Plus,
-  Clock,
   CheckCircle2,
   AlertTriangle,
+  AlertCircle,
   FileText,
   X,
-  ExternalLink,
   ChevronRight,
-  Send
+  Send,
+  Trash2,
+  Loader2
 } from 'lucide-react';
 import { Customer, Review, Feedback, RecoveryCase, Interaction, Business } from '../../types';
-import { updateCustomer, addInteraction } from '../../lib/dbService';
+import {
+  updateCustomer,
+  addInteraction,
+  deleteCustomer,
+  deleteRecoveryCase,
+  deleteFeedback,
+  deleteReview
+} from '../../lib/dbService';
 
 interface MerchantCRMProps {
   business: Business;
@@ -30,6 +36,12 @@ interface MerchantCRMProps {
   recoveryCases: RecoveryCase[];
   interactions: Interaction[];
 }
+
+type DeleteTarget =
+  | { kind: 'customer'; item: Customer }
+  | { kind: 'recovery_case'; item: RecoveryCase }
+  | { kind: 'feedback'; item: Feedback }
+  | { kind: 'review'; item: Review };
 
 export const MerchantCRM: React.FC<MerchantCRMProps> = ({
   business,
@@ -53,6 +65,20 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
   const [editingNotes, setEditingNotes] = useState(false);
   const [customerNotes, setCustomerNotes] = useState('');
 
+  // Deletion & feedback states
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deletedCustomerIds, setDeletedCustomerIds] = useState<Set<string>>(new Set());
+  const [deletedCaseIds, setDeletedCaseIds] = useState<Set<string>>(new Set());
+  const [deletedFeedbackIds, setDeletedFeedbackIds] = useState<Set<string>>(new Set());
+  const [deletedReviewIds, setDeletedReviewIds] = useState<Set<string>>(new Set());
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const visibleCustomers = useMemo(
+    () => customers.filter((c) => !deletedCustomerIds.has(c.id)),
+    [customers, deletedCustomerIds]
+  );
+
   // Filter options as per Section 5
   const filterOptions = [
     { id: 'all', label: 'Todas' },
@@ -68,7 +94,7 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
 
   // Filtered customers
   const filteredCustomers = useMemo(() => {
-    return customers.filter((c) => {
+    return visibleCustomers.filter((c) => {
       // Search
       const matchesSearch =
         c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -86,7 +112,10 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
       if (activeFilter === '1_star') return Math.round(c.avgRating) === 1;
       if (activeFilter === 'pending') {
         const hasPending = recoveryCases.some(
-          (rc) => rc.customerId === c.id && (rc.status === 'novo' || rc.status === 'em_contacto')
+          (rc) =>
+            !deletedCaseIds.has(rc.id) &&
+            rc.customerId === c.id &&
+            (rc.status === 'novo' || rc.status === 'em_contacto')
         );
         return hasPending || c.status === 'in_recovery';
       }
@@ -96,7 +125,7 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
       }
       return true;
     });
-  }, [customers, searchQuery, activeFilter, recoveryCases]);
+  }, [visibleCustomers, searchQuery, activeFilter, recoveryCases, deletedCaseIds]);
 
   const handleOpenCustomer = (customer: Customer) => {
     setSelectedCustomer(customer);
@@ -149,38 +178,121 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setToast(null);
+
+    try {
+      if (deleteTarget.kind === 'customer') {
+        const cust = deleteTarget.item;
+        await deleteCustomer(cust.id, {
+          businessId: business.id,
+          customerPhone: cust.phone
+        });
+        setDeletedCustomerIds((prev) => new Set(prev).add(cust.id));
+        setSelectedCustomer(null);
+        setToast({
+          type: 'success',
+          message: `Cliente "${cust.name}" e respetivo histórico excluídos com sucesso.`
+        });
+      } else if (deleteTarget.kind === 'recovery_case') {
+        const rc = deleteTarget.item;
+        await deleteRecoveryCase(rc.id);
+        setDeletedCaseIds((prev) => new Set(prev).add(rc.id));
+        setToast({
+          type: 'success',
+          message: 'Caso de recuperação excluído com sucesso.'
+        });
+      } else if (deleteTarget.kind === 'feedback') {
+        const fb = deleteTarget.item;
+        await deleteFeedback(fb.id);
+        setDeletedFeedbackIds((prev) => new Set(prev).add(fb.id));
+        setToast({
+          type: 'success',
+          message: 'Feedback excluído com sucesso.'
+        });
+      } else if (deleteTarget.kind === 'review') {
+        const rev = deleteTarget.item;
+        await deleteReview(rev.id);
+        setDeletedReviewIds((prev) => new Set(prev).add(rev.id));
+        setToast({
+          type: 'success',
+          message: 'Avaliação excluída com sucesso.'
+        });
+      }
+
+      setDeleteTarget(null);
+      setTimeout(() => setToast(null), 4500);
+    } catch (err: any) {
+      console.error('CRM delete error:', err);
+      setDeleteTarget(null);
+      setToast({
+        type: 'error',
+        message:
+          err?.message ||
+          'Erro ao excluir o registo no Supabase. Verifique as políticas de segurança (RLS).'
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  // Helper to match customer records cleanly (without matching empty phones across anonymous customers)
+  const matchesSelectedCustomer = (record: {
+    customerId?: string;
+    customerPhone?: string;
+    customerName?: string;
+  }) => {
+    if (!selectedCustomer) return false;
+    if (record.customerId && record.customerId === selectedCustomer.id) return true;
+    const selPhone = (selectedCustomer.phone || '').trim();
+    const recPhone = (record.customerPhone || '').trim();
+    if (selPhone && recPhone && selPhone === recPhone) return true;
+    if (!selPhone && !recPhone && record.customerName && record.customerName === selectedCustomer.name) {
+      return true;
+    }
+    return false;
+  };
+
   // Get customer specific data for drawer
   const customerReviews = useMemo(() => {
     if (!selectedCustomer) return [];
-    return reviews.filter((r) => r.customerId === selectedCustomer.id || r.customerPhone === selectedCustomer.phone);
-  }, [selectedCustomer, reviews]);
+    return reviews.filter(
+      (r) => !deletedReviewIds.has(r.id) && matchesSelectedCustomer(r)
+    );
+  }, [selectedCustomer, reviews, deletedReviewIds]);
 
   const customerFeedbacks = useMemo(() => {
     if (!selectedCustomer) return [];
-    return feedbackList.filter((f) => f.customerId === selectedCustomer.id || f.customerPhone === selectedCustomer.phone);
-  }, [selectedCustomer, feedbackList]);
+    return feedbackList.filter(
+      (f) => !deletedFeedbackIds.has(f.id) && matchesSelectedCustomer(f)
+    );
+  }, [selectedCustomer, feedbackList, deletedFeedbackIds]);
 
   const customerInteractions = useMemo(() => {
     if (!selectedCustomer) return [];
     return interactions.filter((i) => i.customerId === selectedCustomer.id);
   }, [selectedCustomer, interactions]);
 
-  const customerRecoveryCase = useMemo(() => {
-    if (!selectedCustomer) return null;
-    return recoveryCases.find((rc) => rc.customerId === selectedCustomer.id || rc.customerPhone === selectedCustomer.phone);
-  }, [selectedCustomer, recoveryCases]);
+  const customerRecoveryCases = useMemo(() => {
+    if (!selectedCustomer) return [];
+    return recoveryCases.filter(
+      (rc) => !deletedCaseIds.has(rc.id) && matchesSelectedCustomer(rc)
+    );
+  }, [selectedCustomer, recoveryCases, deletedCaseIds]);
 
   // Clean phone number for WhatsApp Web link
   const getWhatsAppLink = (phone: string) => {
-    const digits = phone.replace(/\D/g, '');
-    const cleanNumber = digits.length <= 11 ? `55${digits}` : digits;
-    return `https://wa.me/${cleanNumber}`;
+    const digits = (phone || '').replace(/\D/g, '');
+    const cleanNumber = digits.length === 9 ? `351${digits}` : digits.length <= 11 && digits.length >= 10 ? `55${digits}` : digits;
+    return cleanNumber ? `https://wa.me/${cleanNumber}` : 'https://wa.me/';
   };
 
   const formatDate = (isoStr?: string) => {
     if (!isoStr) return '-';
     try {
-      return new Date(isoStr).toLocaleDateString('pt-BR', {
+      return new Date(isoStr).toLocaleDateString('pt-PT', {
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
@@ -192,16 +304,51 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
     }
   };
 
+  const getDeleteModalCopy = (target: DeleteTarget) => {
+    if (target.kind === 'customer') {
+      return {
+        title: 'Excluir Cliente',
+        description: `Deseja excluir o cliente ${target.item.name} e o seu histórico do CRM? Esta ação não pode ser desfeita.`,
+        confirmLabel: 'Sim, Excluir Cliente'
+      };
+    }
+    if (target.kind === 'recovery_case') {
+      return {
+        title: 'Excluir Caso de Recuperação',
+        description: `Tem a certeza que deseja excluir este caso de recuperação (${target.item.rating}★) de ${target.item.customerName}? Esta ação não pode ser desfeita.`,
+        confirmLabel: 'Sim, Excluir Caso'
+      };
+    }
+    if (target.kind === 'feedback') {
+      return {
+        title: 'Excluir Feedback',
+        description: `Tem a certeza que deseja excluir este feedback (${target.item.rating}★) do histórico do cliente? Esta ação não pode ser desfeita.`,
+        confirmLabel: 'Sim, Excluir Feedback'
+      };
+    }
+    return {
+      title: 'Excluir Avaliação',
+      description: `Tem a certeza que deseja excluir esta avaliação (${target.item.rating}★) do histórico do cliente? Esta ação não pode ser desfeita.`,
+      confirmLabel: 'Sim, Excluir Avaliação'
+    };
+  };
+
   return (
     <div className="space-y-6">
       {/* Header & Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Users className="w-5 h-5 text-indigo-600" />
-            <span>CRM de Clientes</span>
-          </h1>
-          <p className="text-xs text-slate-500">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+              <Users className="w-5 h-5 text-indigo-600" />
+              <span>CRM de Clientes</span>
+            </h1>
+            <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold border border-slate-200">
+              {visibleCustomers.length}{' '}
+              {visibleCustomers.length === 1 ? 'cliente' : 'clientes'}
+            </span>
+          </div>
+          <p className="text-xs text-slate-500 mt-0.5">
             Base completa de contactos, histórico de avaliações e acompanhamento de relacionamento
           </p>
         </div>
@@ -211,13 +358,40 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
           <input
             type="text"
-            placeholder="Buscar por nome, telefone ou e-mail..."
+            placeholder="Pesquisar por nome, telefone ou e-mail..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:ring-2 focus:ring-indigo-500 outline-none transition"
           />
         </div>
       </div>
+
+      {/* Main Toast / RLS Error Alert */}
+      {toast && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-3 shadow-xs ${
+            toast.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {toast.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span>{toast.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="text-current opacity-60 hover:opacity-100 px-1 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Filters Pills (Section 5) */}
       <div className="flex items-center gap-2 overflow-x-auto pb-2 pt-1 scrollbar-none -mx-1 px-1">
@@ -229,7 +403,7 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
           <button
             key={f.id}
             onClick={() => setActiveFilter(f.id)}
-            className={`py-2 px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap transition min-h-[40px] flex items-center justify-center ${
+            className={`py-2 px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap transition min-h-[40px] flex items-center justify-center cursor-pointer ${
               activeFilter === f.id
                 ? 'bg-indigo-600 text-white shadow-xs font-bold'
                 : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 active:bg-slate-100'
@@ -292,7 +466,7 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
                           <div className="flex items-center gap-1.5 text-xs text-slate-500">
                             <span className="flex items-center gap-1 text-slate-700 font-medium">
                               <Phone className="w-3 h-3 text-slate-400" />
-                              {cust.phone}
+                              {cust.phone || 'Sem telefone'}
                             </span>
                           </div>
                         </div>
@@ -400,7 +574,7 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
                           <div className="space-y-0.5">
                             <div className="font-medium text-slate-800 flex items-center gap-1">
                               <Phone className="w-3 h-3 text-slate-400" />
-                              <span>{cust.phone}</span>
+                              <span>{cust.phone || 'Sem telefone'}</span>
                             </div>
                             {cust.email && (
                               <div className="text-[11px] text-slate-400 flex items-center gap-1">
@@ -438,7 +612,7 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
                               e.stopPropagation();
                               handleOpenCustomer(cust);
                             }}
-                            className="py-1 px-2.5 rounded-lg text-xs font-semibold text-indigo-600 hover:bg-indigo-50 transition inline-flex items-center gap-1"
+                            className="py-1 px-2.5 rounded-lg text-xs font-semibold text-indigo-600 hover:bg-indigo-50 transition inline-flex items-center gap-1 cursor-pointer"
                           >
                             <span>Detalhes</span>
                             <ChevronRight className="w-3.5 h-3.5" />
@@ -457,12 +631,16 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
       {/* Customer Full Details Drawer Modal */}
       <AnimatePresence>
         {selectedCustomer && (
-          <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/60 backdrop-blur-xs">
+          <div
+            className="fixed inset-0 z-50 flex justify-end bg-slate-900/60 backdrop-blur-xs"
+            onClick={() => setSelectedCustomer(null)}
+          >
             <motion.div
               initial={{ x: '100%' }}
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
               transition={{ type: 'spring', damping: 25, stiffness: 200 }}
+              onClick={(e) => e.stopPropagation()}
               className="w-full sm:max-w-lg bg-white h-full shadow-2xl flex flex-col justify-between overflow-y-auto"
             >
               {/* Drawer Header */}
@@ -478,7 +656,8 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs text-slate-500">
                     <span className="flex items-center gap-1 font-medium text-slate-700">
-                      <Phone className="w-3.5 h-3.5 text-slate-400" /> {selectedCustomer.phone}
+                      <Phone className="w-3.5 h-3.5 text-slate-400" />{' '}
+                      {selectedCustomer.phone || 'Sem telefone'}
                     </span>
                     {selectedCustomer.email && (
                       <span className="flex items-center gap-1">
@@ -491,7 +670,7 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
                 <button
                   onClick={() => setSelectedCustomer(null)}
                   aria-label="Fechar Gaveta"
-                  className="p-2 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-200/60 transition min-w-[44px] min-h-[44px] flex items-center justify-center -mr-1"
+                  className="p-2 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-200/60 transition min-w-[44px] min-h-[44px] flex items-center justify-center -mr-1 cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -499,6 +678,33 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
 
               {/* Drawer Content */}
               <div className="p-4 sm:p-6 space-y-5 flex-1">
+                {/* Inline Drawer Error/Success Alert */}
+                {toast && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+                      toast.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      {toast.type === 'success' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                      )}
+                      <span>{toast.message}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setToast(null)}
+                      className="text-current opacity-60 hover:opacity-100 px-1 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
+
                 {/* Quick Actions (WhatsApp & Status) */}
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-3.5 bg-indigo-50/80 rounded-2xl border border-indigo-100">
                   <a
@@ -536,7 +742,7 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
                     {!editingNotes ? (
                       <button
                         onClick={() => setEditingNotes(true)}
-                        className="text-[11px] text-indigo-600 hover:underline font-semibold"
+                        className="text-[11px] text-indigo-600 hover:underline font-semibold cursor-pointer"
                       >
                         Editar Notas
                       </button>
@@ -544,13 +750,13 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
                       <div className="flex gap-2">
                         <button
                           onClick={handleSaveNotes}
-                          className="text-[11px] text-emerald-600 font-bold"
+                          className="text-[11px] text-emerald-600 font-bold cursor-pointer"
                         >
-                          Salvar
+                          Guardar
                         </button>
                         <button
                           onClick={() => setEditingNotes(false)}
-                          className="text-[11px] text-slate-400"
+                          className="text-[11px] text-slate-400 cursor-pointer"
                         >
                           Cancelar
                         </button>
@@ -568,43 +774,119 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
                     />
                   ) : (
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-600 italic">
-                      {selectedCustomer.internalNotes || 'Nenhuma observação interna cadastrada ainda.'}
+                      {selectedCustomer.internalNotes || 'Nenhuma observação interna registada ainda.'}
                     </div>
                   )}
                 </div>
 
-                {/* Recovery Case Highlight (if exists) */}
-                {customerRecoveryCase && (
-                  <div className="p-4 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-amber-900 flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                        Caso de Recuperação ({customerRecoveryCase.rating}★)
-                      </span>
-                      <span className="capitalize px-2 py-0.5 rounded bg-amber-200 text-amber-900 font-bold text-[10px]">
-                        {customerRecoveryCase.status.replace('_', ' ')}
-                      </span>
+                {/* Recovery Cases List (with individual Trash2 delete button) */}
+                {customerRecoveryCases.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                      Casos de Recuperação ({customerRecoveryCases.length})
+                    </h3>
+                    <div className="space-y-2">
+                      {customerRecoveryCases.map((rc) => (
+                        <div
+                          key={rc.id}
+                          className="p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-amber-900 flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              <span>Caso de Recuperação ({rc.rating}★)</span>
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="capitalize px-2 py-0.5 rounded bg-amber-200 text-amber-900 font-bold text-[10px]">
+                                {rc.status.replace('_', ' ')}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget({ kind: 'recovery_case', item: rc })}
+                                title="Excluir este caso de recuperação"
+                                className="p-1.5 rounded-lg text-red-500 hover:bg-red-100/80 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          <p className="text-amber-800 text-[11px] leading-relaxed whitespace-pre-line">
+                            {rc.notes}
+                          </p>
+                          <p className="text-[10px] text-amber-700/75">
+                            {formatDate(rc.createdAt)}
+                          </p>
+                        </div>
+                      ))}
                     </div>
-                    <p className="text-amber-800 text-[11px] leading-relaxed whitespace-pre-line">
-                      {customerRecoveryCase.notes}
-                    </p>
                   </div>
                 )}
 
-                {/* Feedbacks History */}
+                {/* Individual Reviews List (with Trash2 delete button per item) */}
+                {customerReviews.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                      Avaliações Registadas ({customerReviews.length})
+                    </h3>
+                    <div className="space-y-2">
+                      {customerReviews.map((rev) => (
+                        <div
+                          key={rev.id}
+                          className="p-3 bg-slate-50 rounded-xl border border-slate-100 text-xs flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 font-bold text-[11px] shrink-0">
+                              <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
+                              {rev.rating}★
+                            </span>
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-800 truncate">
+                                Via {rev.channel.toUpperCase()}
+                              </p>
+                              <p className="text-[10px] text-slate-400">
+                                {formatDate(rev.createdAt)}
+                              </p>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget({ kind: 'review', item: rev })}
+                            title="Excluir esta avaliação"
+                            className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 border border-transparent hover:border-red-200 transition cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Feedbacks History (with Trash2 delete button per item) */}
                 <div className="space-y-3">
                   <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                     Histórico de Feedbacks ({customerFeedbacks.length})
                   </h3>
                   {customerFeedbacks.length === 0 ? (
-                    <p className="text-xs text-slate-400 italic">Nenhum feedback detalhado de 1-4 estrelas.</p>
+                    <p className="text-xs text-slate-400 italic">Nenhum feedback detalhado de 1-3 estrelas.</p>
                   ) : (
                     <div className="space-y-2">
                       {customerFeedbacks.map((f) => (
                         <div key={f.id} className="p-3 bg-slate-50 rounded-xl border border-slate-100 text-xs space-y-1">
                           <div className="flex justify-between items-center text-[10px] text-slate-400">
                             <span>{formatDate(f.createdAt)}</span>
-                            <span className="font-bold text-rose-600">{f.rating}★</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-rose-600">{f.rating}★</span>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget({ kind: 'feedback', item: f })}
+                                title="Excluir este feedback"
+                                className="p-1 rounded-md text-red-500 hover:bg-red-100/70 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                           <p className="font-semibold text-slate-800">"{f.question1}"</p>
                           {f.question2 && (
@@ -658,7 +940,7 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
                       <button
                         type="submit"
                         disabled={savingInteraction}
-                        className="py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1 shrink-0"
+                        className="py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1 shrink-0 cursor-pointer"
                       >
                         <Send className="w-3 h-3" />
                         <span>Registar</span>
@@ -687,10 +969,20 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
               </div>
 
               {/* Drawer Footer */}
-              <div className="p-4 border-t border-slate-100 bg-slate-50 flex justify-end">
+              <div className="p-4 border-t border-slate-100 bg-slate-50 flex items-center justify-between gap-3 sticky bottom-0">
                 <button
+                  type="button"
+                  onClick={() => setDeleteTarget({ kind: 'customer', item: selectedCustomer })}
+                  className="py-2 px-3.5 rounded-xl text-red-600 hover:bg-red-50 border border-red-200 font-bold text-xs transition inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Excluir Cliente</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setSelectedCustomer(null)}
-                  className="py-2 px-4 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl text-xs transition"
+                  className="py-2 px-4 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-xl text-xs transition cursor-pointer"
                 >
                   Fechar
                 </button>
@@ -699,6 +991,75 @@ export const MerchantCRM: React.FC<MerchantCRMProps> = ({
           </div>
         )}
       </AnimatePresence>
+
+      {/* Safety Confirmation Modal for Deleting Customer or Individual Records */}
+      {deleteTarget && (() => {
+        const copy = getDeleteModalCopy(deleteTarget);
+        return (
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/65 backdrop-blur-xs p-4"
+            onClick={() => !deleting && setDeleteTarget(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200/80 p-6 space-y-5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-red-50 text-red-600 border border-red-100 flex items-center justify-center shrink-0">
+                    <Trash2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">{copy.title}</h2>
+                    <p className="text-xs text-slate-500">Confirmação de segurança</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setDeleteTarget(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                {copy.description}
+              </p>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setDeleteTarget(null)}
+                  className="py-2.5 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleConfirmDelete}
+                  className="py-2.5 px-5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow-sm transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  {deleting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>A excluir...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{copy.confirmLabel}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

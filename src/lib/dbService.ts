@@ -1385,11 +1385,20 @@ export function subscribeReviews(businessId: string | null, callback: (reviews: 
 
   const unsubscribeRealtime = createSafeTableSubscription('reviews', fetchReviews);
   const interval = setInterval(fetchReviews, 3000);
+  const handleSync = () => {
+    fetchReviews();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('reputaflow_live_sync', handleSync);
+  }
 
   return () => {
     isSubscribed = false;
     unsubscribeRealtime();
     clearInterval(interval);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('reputaflow_live_sync', handleSync);
+    }
   };
 }
 
@@ -1452,14 +1461,44 @@ export const submitReview = async (data: any): Promise<Review & { reviewId: stri
   return { ...rev, reviewId: rev.id };
 };
 
-export async function deleteReview(reviewId: string): Promise<void> {
-  try {
-    await supabase.from('reviews').delete().eq('id', reviewId);
-  } catch (err) {
-    console.error('[Supabase deleteReview error]:', err);
+async function deleteSupabaseRowStrict(table: string, id: string): Promise<void> {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return;
+
+  const { data, error } = await supabase
+    .from(table)
+    .delete()
+    .eq('id', cleanId)
+    .select('id');
+
+  if (error) {
+    throw new Error(`Erro Supabase (${table}): ${error.message}`);
   }
 
+  if (!data || data.length === 0) {
+    const { data: stillThere, error: checkErr } = await supabase
+      .from(table)
+      .select('id')
+      .eq('id', cleanId)
+      .maybeSingle();
+
+    if (!checkErr && stillThere) {
+      throw new Error(
+        `A regra de segurança (RLS) do Supabase na tabela "${table}" impediu a exclusão deste registo. Verifique a política de DELETE no Supabase.`
+      );
+    }
+  }
+}
+
+export async function deleteReview(reviewId: string): Promise<void> {
+  await deleteSupabaseRowStrict('reviews', reviewId);
   runtimeReviews = runtimeReviews.filter((r) => r.id !== reviewId);
+  notifyDataChanged();
+}
+
+export async function deleteFeedback(feedbackId: string): Promise<void> {
+  await deleteSupabaseRowStrict('feedback', feedbackId);
+  runtimeFeedback = runtimeFeedback.filter((f) => f.id !== feedbackId);
   notifyDataChanged();
 }
 
@@ -1510,15 +1549,14 @@ export function subscribeFeedback(businessId: string | null, callback: (feedback
       const { data, error } = await query;
       if (!error && Array.isArray(data)) {
         const mapped = data.map(mapFeedbackRow);
-        if (mapped.length > 0) {
-          const existingIds = new Set(mapped.map((f) => f.id));
-          runtimeFeedback = [...mapped, ...runtimeFeedback.filter((f) => !existingIds.has(f.id))];
+        if (!businessId) {
+          runtimeFeedback = mapped;
+        } else {
+          const others = runtimeFeedback.filter((f) => !isMatchingBusiness(f.businessId, businessId));
+          runtimeFeedback = [...mapped, ...others];
         }
         if (isSubscribed) {
-          const filtered = businessId
-            ? runtimeFeedback.filter((f) => isMatchingBusiness(f.businessId, businessId))
-            : runtimeFeedback;
-          callback(filtered);
+          callback(mapped);
         }
         return;
       }
@@ -1538,11 +1576,20 @@ export function subscribeFeedback(businessId: string | null, callback: (feedback
 
   const unsubscribeRealtime = createSafeTableSubscription('feedback', fetchFeedback);
   const interval = setInterval(fetchFeedback, 3000);
+  const handleSync = () => {
+    fetchFeedback();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('reputaflow_live_sync', handleSync);
+  }
 
   return () => {
     isSubscribed = false;
     unsubscribeRealtime();
     clearInterval(interval);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('reputaflow_live_sync', handleSync);
+    }
   };
 }
 
@@ -1630,11 +1677,20 @@ export function subscribeRecoveryCases(businessId: string | null, callback: (cas
 
   const unsubscribeRealtime = createSafeTableSubscription('recovery_cases', fetchCases);
   const interval = setInterval(fetchCases, 3000);
+  const handleSync = () => {
+    fetchCases();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('reputaflow_live_sync', handleSync);
+  }
 
   return () => {
     isSubscribed = false;
     unsubscribeRealtime();
     clearInterval(interval);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('reputaflow_live_sync', handleSync);
+    }
   };
 }
 
@@ -1803,6 +1859,31 @@ export async function updateRecoveryCaseStatus(
   notifyDataChanged();
 }
 
+export async function deleteRecoveryCase(
+  caseId: string,
+  options?: { deleteLinkedReview?: boolean; reviewId?: string; feedbackId?: string }
+): Promise<void> {
+  await deleteSupabaseRowStrict('recovery_cases', caseId);
+
+  if (options?.deleteLinkedReview) {
+    if (options.feedbackId) {
+      try {
+        await supabase.from('feedback').delete().eq('id', options.feedbackId);
+        runtimeFeedback = runtimeFeedback.filter((f) => f.id !== options.feedbackId);
+      } catch {}
+    }
+    if (options.reviewId) {
+      try {
+        await supabase.from('reviews').delete().eq('id', options.reviewId);
+        runtimeReviews = runtimeReviews.filter((r) => r.id !== options.reviewId);
+      } catch {}
+    }
+  }
+
+  runtimeRecoveryCases = runtimeRecoveryCases.filter((c) => c.id !== caseId);
+  notifyDataChanged();
+}
+
 // ==========================================
 // CUSTOMERS CRM SERVICE (SUPABASE ONLY)
 // ==========================================
@@ -1888,11 +1969,20 @@ export function subscribeCustomers(businessId: string | null, callback: (custome
 
   const unsubscribeRealtime = createSafeTableSubscription('customers', fetchCustomers);
   const interval = setInterval(fetchCustomers, 3000);
+  const handleSync = () => {
+    fetchCustomers();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('reputaflow_live_sync', handleSync);
+  }
 
   return () => {
     isSubscribed = false;
     unsubscribeRealtime();
     clearInterval(interval);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('reputaflow_live_sync', handleSync);
+    }
   };
 }
 
@@ -2045,14 +2135,80 @@ export async function updateCustomer(id: string, updates: Partial<Customer>): Pr
   notifyDataChanged();
 }
 
-export async function deleteCustomer(id: string): Promise<void> {
+export async function deleteCustomer(
+  id: string,
+  options?: { businessId?: string; customerPhone?: string }
+): Promise<void> {
+  await deleteSupabaseRowStrict('customers', id);
+
+  // Best-effort cleanup of linked CRM history in Supabase
   try {
-    await supabase.from('customers').delete().eq('id', id);
-  } catch (err) {
-    console.error('[Supabase deleteCustomer error]:', err);
+    await supabase.from('recovery_cases').delete().eq('customer_id', id);
+  } catch {}
+  try {
+    await supabase.from('feedback').delete().eq('customer_id', id);
+  } catch {}
+  try {
+    await supabase.from('reviews').delete().eq('customer_id', id);
+  } catch {}
+
+  if (options?.businessId && options?.customerPhone && options.customerPhone.trim()) {
+    const cleanPhone = options.customerPhone.trim();
+    try {
+      await supabase
+        .from('recovery_cases')
+        .delete()
+        .eq('business_id', options.businessId)
+        .eq('customer_phone', cleanPhone);
+    } catch {}
+    try {
+      await supabase
+        .from('feedback')
+        .delete()
+        .eq('business_id', options.businessId)
+        .eq('customer_phone', cleanPhone);
+    } catch {}
+    try {
+      await supabase
+        .from('reviews')
+        .delete()
+        .eq('business_id', options.businessId)
+        .eq('customer_phone', cleanPhone);
+    } catch {}
   }
 
   runtimeCustomers = runtimeCustomers.filter((c) => c.id !== id);
+  runtimeRecoveryCases = runtimeRecoveryCases.filter(
+    (rc) =>
+      rc.customerId !== id &&
+      !(
+        options?.businessId &&
+        options?.customerPhone &&
+        isMatchingBusiness(rc.businessId, options.businessId) &&
+        rc.customerPhone === options.customerPhone.trim()
+      )
+  );
+  runtimeFeedback = runtimeFeedback.filter(
+    (f) =>
+      f.customerId !== id &&
+      !(
+        options?.businessId &&
+        options?.customerPhone &&
+        isMatchingBusiness(f.businessId, options.businessId) &&
+        f.customerPhone === options.customerPhone.trim()
+      )
+  );
+  runtimeReviews = runtimeReviews.filter(
+    (r) =>
+      r.customerId !== id &&
+      !(
+        options?.businessId &&
+        options?.customerPhone &&
+        isMatchingBusiness(r.businessId, options.businessId) &&
+        r.customerPhone === options.customerPhone.trim()
+      )
+  );
+
   notifyDataChanged();
 }
 
