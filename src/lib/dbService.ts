@@ -7,7 +7,13 @@ import {
   Customer,
   Interaction,
   Plan,
-  PlatformSettings
+  PlanBillingType,
+  PlatformSettings,
+  CouponTemplate,
+  CouponTemplateCategory,
+  CouponBannerType,
+  CouponAccessType,
+  SubscriptionStatus
 } from '../types/index.ts';
 import { supabase, uploadBusinessLogo } from './supabase.ts';
 import { slugify, normalizeCustomDomain } from './urlHelper.ts';
@@ -197,7 +203,19 @@ function mergeBusinessLists(...lists: Business[][]): Business[] {
           recoveryBannerType:
             winner.recoveryBannerType !== undefined
               ? winner.recoveryBannerType
-              : loser.recoveryBannerType
+              : loser.recoveryBannerType,
+          subscriptionStatus:
+            winner.subscriptionStatus !== undefined
+              ? winner.subscriptionStatus
+              : loser.subscriptionStatus,
+          trialEndsAt:
+            winner.trialEndsAt !== undefined
+              ? winner.trialEndsAt
+              : loser.trialEndsAt,
+          unlockedTemplateIds:
+            winner.unlockedTemplateIds !== undefined
+              ? winner.unlockedTemplateIds
+              : loser.unlockedTemplateIds
         };
         byCanonicalKey.set(matchKey, merged);
       }
@@ -261,6 +279,27 @@ function mapBusinessRow(row: any): Business {
     ownerId: row.owner_id || row.ownerId || row.tenant_id || '',
     currency: (row.currency as 'EUR' | 'BRL') || 'EUR',
     status: (row.status as any) || (row.is_active === false ? 'suspended' : 'active'),
+    subscriptionStatus:
+      row.subscription_status === 'trial' ||
+      row.subscription_status === 'active' ||
+      row.subscription_status === 'frozen'
+        ? (row.subscription_status as SubscriptionStatus)
+        : row.subscriptionStatus === 'trial' ||
+          row.subscriptionStatus === 'active' ||
+          row.subscriptionStatus === 'frozen'
+        ? (row.subscriptionStatus as SubscriptionStatus)
+        : 'active',
+    trialEndsAt:
+      row.trial_ends_at !== undefined
+        ? row.trial_ends_at
+        : row.trialEndsAt !== undefined
+        ? row.trialEndsAt
+        : null,
+    unlockedTemplateIds: Array.isArray(row.unlocked_template_ids)
+      ? row.unlocked_template_ids.map(String)
+      : Array.isArray(row.unlockedTemplateIds)
+      ? row.unlockedTemplateIds.map(String)
+      : [],
     password: row.password || 'reputa123',
     recoveryCouponEnabled:
       row.recovery_coupon_enabled !== undefined && row.recovery_coupon_enabled !== null
@@ -298,9 +337,13 @@ function mapBusinessRow(row: any): Business {
         ? (row.recovery_banner_url || '')
         : row.recoveryBannerUrl,
     recoveryBannerType:
-      row.recovery_banner_type === 'thin' || row.recovery_banner_type === 'wide'
+      row.recovery_banner_type === 'thin' ||
+      row.recovery_banner_type === 'wide' ||
+      row.recovery_banner_type === 'vertical'
         ? row.recovery_banner_type
-        : row.recoveryBannerType === 'thin' || row.recoveryBannerType === 'wide'
+        : row.recoveryBannerType === 'thin' ||
+          row.recoveryBannerType === 'wide' ||
+          row.recoveryBannerType === 'vertical'
         ? row.recoveryBannerType
         : undefined,
     createdAt: row.created_at || row.createdAt || new Date().toISOString(),
@@ -837,11 +880,19 @@ export async function addBusiness(data: Omit<Business, 'id' | 'createdAt' | 'upd
     bannerUrl: data.bannerUrl || '',
     minRatingForGoogle: data.minRatingForGoogle || 4,
     qrThemeColor: data.qrThemeColor || '#4f46e5',
-    activePlan: data.activePlan || 'pro',
+    activePlan: data.activePlan || data.planId || 'pro',
     planId: data.planId || 'plan_pro',
     ownerId,
     currency: data.currency || 'EUR',
     status: data.status || 'active',
+    subscriptionStatus: data.subscriptionStatus || (data.planId === 'trial_7d' ? 'trial' : 'active'),
+    trialEndsAt:
+      data.trialEndsAt !== undefined
+        ? data.trialEndsAt
+        : data.planId === 'trial_7d'
+        ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+        : null,
+    unlockedTemplateIds: Array.isArray(data.unlockedTemplateIds) ? data.unlockedTemplateIds : [],
     password: data.password || 'reputa123',
     createdAt: now,
     updatedAt: now
@@ -972,6 +1023,9 @@ export async function addBusiness(data: Omit<Business, 'id' | 'createdAt' | 'upd
     google_review_url: newBiz.googleReviewUrl || null,
     logo_url: newBiz.logoUrl || null,
     status: newBiz.status,
+    subscription_status: newBiz.subscriptionStatus || 'active',
+    trial_ends_at: newBiz.trialEndsAt || null,
+    unlocked_template_ids: newBiz.unlockedTemplateIds || [],
     plan_id: newBiz.planId,
     owner_id: newBiz.ownerId,
     currency: newBiz.currency,
@@ -1017,6 +1071,13 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
   if (data.logoUrl !== undefined) dbUpdates.logo_url = data.logoUrl || null;
   if (data.bannerUrl !== undefined) dbUpdates.banner_url = data.bannerUrl || null;
   if (data.planId !== undefined) dbUpdates.plan_id = data.planId;
+  if (data.subscriptionStatus !== undefined) dbUpdates.subscription_status = data.subscriptionStatus;
+  if (data.trialEndsAt !== undefined) dbUpdates.trial_ends_at = data.trialEndsAt;
+  if (data.unlockedTemplateIds !== undefined) {
+    dbUpdates.unlocked_template_ids = Array.isArray(data.unlockedTemplateIds)
+      ? data.unlockedTemplateIds
+      : [];
+  }
   if (data.customDomain !== undefined) {
     const cleanDomain = normalizeCustomDomain(data.customDomain);
     dbUpdates.custom_domain = cleanDomain || null;
@@ -1044,7 +1105,10 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
     dbUpdates.recovery_banner_url = String(data.recoveryBannerUrl).trim() || null;
   }
   if (data.recoveryBannerType !== undefined) {
-    dbUpdates.recovery_banner_type = data.recoveryBannerType === 'thin' ? 'thin' : 'wide';
+    dbUpdates.recovery_banner_type =
+      data.recoveryBannerType === 'thin' || data.recoveryBannerType === 'vertical'
+        ? data.recoveryBannerType
+        : 'wide';
   }
 
   let cleanSlug = existingSlug;
@@ -2235,58 +2299,442 @@ export async function addInteraction(data: Omit<Interaction, 'id' | 'createdAt'>
 }
 
 // ==========================================
-// PLANS & PLATFORM SETTINGS
+// SUBSCRIPTION / TRIAL HELPERS
+// ==========================================
+export interface BusinessSubscriptionSummary {
+  state: 'trial' | 'active' | 'frozen';
+  isFrozen: boolean;
+  isExpiredTrial: boolean;
+  daysRemaining: number;
+  label: string;
+}
+
+export function getBusinessSubscriptionState(business?: Business | null): BusinessSubscriptionSummary {
+  if (!business) {
+    return { state: 'active', isFrozen: false, isExpiredTrial: false, daysRemaining: 0, label: 'Ativo' };
+  }
+
+  const rawStatus = business.subscriptionStatus || 'active';
+
+  if (rawStatus === 'frozen') {
+    return {
+      state: 'frozen',
+      isFrozen: true,
+      isExpiredTrial: false,
+      daysRemaining: 0,
+      label: 'Congelado'
+    };
+  }
+
+  if (rawStatus === 'trial') {
+    if (business.trialEndsAt) {
+      const endMs = new Date(business.trialEndsAt).getTime();
+      const nowMs = Date.now();
+      if (!isNaN(endMs) && nowMs > endMs) {
+        return {
+          state: 'frozen',
+          isFrozen: true,
+          isExpiredTrial: true,
+          daysRemaining: 0,
+          label: 'Congelado (Expirado)'
+        };
+      }
+      if (!isNaN(endMs)) {
+        const days = Math.max(1, Math.ceil((endMs - nowMs) / (24 * 60 * 60 * 1000)));
+        return {
+          state: 'trial',
+          isFrozen: false,
+          isExpiredTrial: false,
+          daysRemaining: days,
+          label: `Teste (${days} ${days === 1 ? 'dia' : 'dias'})`
+        };
+      }
+    }
+    return {
+      state: 'trial',
+      isFrozen: false,
+      isExpiredTrial: false,
+      daysRemaining: 7,
+      label: 'Teste (7 dias)'
+    };
+  }
+
+  return {
+    state: 'active',
+    isFrozen: false,
+    isExpiredTrial: false,
+    daysRemaining: 0,
+    label: 'Ativo'
+  };
+}
+
+export function buildSuperAdminWhatsAppUrl(message: string, phoneRaw?: string | null): string {
+  const fallbackPhone = getPlatformSettingsSync().supportWhatsapp || '+351937472634';
+  const digits = String(phoneRaw || fallbackPhone).replace(/\D/g, '');
+  const cleanNumber =
+    digits.length === 9 ? `351${digits}` : digits.length >= 10 ? digits : '';
+  const encoded = encodeURIComponent(message);
+  return cleanNumber ? `https://wa.me/${cleanNumber}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+}
+
+export function formatPlanBillingLabel(billingType: PlanBillingType): string {
+  switch (billingType) {
+    case 'gratis_7d':
+      return '7 Dias Grátis';
+    case 'unico':
+      return 'Pagamento Único';
+    case 'mensal':
+      return 'Mensal';
+    case 'anual':
+      return 'Anual';
+    default:
+      return 'Mensal';
+  }
+}
+
+export function formatPlanPriceDisplay(plan: Plan, currency: 'EUR' | 'BRL' = 'EUR'): string {
+  if (plan.billingType === 'gratis_7d' || (plan.priceEur === 0 && plan.priceBrl === 0)) {
+    return 'Grátis';
+  }
+  const suffix =
+    plan.billingType === 'mensal'
+      ? '/mês'
+      : plan.billingType === 'anual'
+      ? '/ano'
+      : ' (único)';
+  if (currency === 'BRL' && plan.priceBrl > 0) {
+    return `R$ ${Number(plan.priceBrl).toFixed(0)}${suffix}`;
+  }
+  return `${Number(plan.priceEur).toFixed(0)}€${suffix}`;
+}
+
+// ==========================================
+// PLANS (SUPABASE `saas_plans`)
 // ==========================================
 export const DEFAULT_PLANS: Plan[] = [
   {
-    id: 'plan_starter',
-    name: 'Starter',
-    price: 99,
+    id: 'trial_7d',
+    name: 'Teste 7 Dias Grátis',
+    description: 'Acesso completo durante 7 dias para validar o sistema no balcão.',
+    price: 0,
+    priceEur: 0,
+    priceBrl: 0,
+    billingType: 'gratis_7d',
+    durationDays: 7,
     currency: 'EUR',
     maxBusinesses: 1,
-    maxReviewsMonth: 200,
-    features: ['QR Code Inteligente', 'Página Pública de Avaliação', 'Proteção Básica de Reputação'],
-    isActive: true
+    maxReviewsMonth: 500,
+    features: [
+      'Filtro Inteligente 1-5 Estrelas',
+      'CRM de Clientes',
+      'Casos de Recuperação',
+      'Cupão de Desculpas'
+    ],
+    isActive: true,
+    sortOrder: 1
   },
   {
-    id: 'plan_pro',
-    name: 'Profissional',
-    price: 199,
+    id: 'reputacao',
+    name: 'Plano Reputação',
+    description: 'Blindagem de avaliações Google + Placas NFC/QR Code.',
+    price: 120,
+    priceEur: 120,
+    priceBrl: 490,
+    billingType: 'unico',
+    durationDays: null,
+    currency: 'EUR',
+    maxBusinesses: 1,
+    maxReviewsMonth: 1000,
+    features: [
+      'Filtro Inteligente 1-5 Estrelas',
+      'Painel CRM & Recuperação',
+      'Domínio Personalizado',
+      'Pagamento Único'
+    ],
+    isActive: true,
+    sortOrder: 2
+  },
+  {
+    id: 'pro',
+    name: 'Plano Profissional',
+    description: 'Gestão completa de reputação, campanhas e suporte prioritário.',
+    price: 180,
+    priceEur: 180,
+    priceBrl: 790,
+    billingType: 'unico',
+    durationDays: null,
     currency: 'EUR',
     maxBusinesses: 3,
-    maxReviewsMonth: 1000,
-    features: ['QR Code Personalizado', 'CRM de Recuperação Ativa', 'Gestão Multi-moeda (EUR / BRL)', 'Exportação de Relatórios'],
-    isActive: true
-  },
-  {
-    id: 'plan_enterprise',
-    name: 'Enterprise',
-    price: 399,
-    currency: 'EUR',
-    maxBusinesses: 10,
     maxReviewsMonth: 5000,
-    features: ['Todas as funcionalidades Pro', 'Suporte Prioritário 24/7', 'Acesso Multi-utilizador / Equipa'],
-    isActive: true
+    features: [
+      'Tudo do Plano Reputação',
+      'Banners & Cupões Personalizados',
+      'Múltiplas Placas NFC',
+      'Suporte Prioritário'
+    ],
+    isActive: true,
+    sortOrder: 3
   }
 ];
 
+function mapPlanRow(row: any): Plan {
+  const priceEur = Number(row.price_eur ?? row.priceEur ?? row.price ?? 0);
+  const priceBrl = Number(row.price_brl ?? row.priceBrl ?? 0);
+  const billingRaw = String(row.billing_type || row.billingType || 'mensal').toLowerCase();
+  const billingType: PlanBillingType =
+    billingRaw === 'gratis_7d' || billingRaw === 'unico' || billingRaw === 'mensal' || billingRaw === 'anual'
+      ? (billingRaw as PlanBillingType)
+      : 'mensal';
+
+  let features: string[] = [];
+  if (Array.isArray(row.features)) {
+    features = row.features.map((f: any) => String(f)).filter(Boolean);
+  } else if (typeof row.features === 'string' && row.features.trim()) {
+    try {
+      const parsed = JSON.parse(row.features);
+      if (Array.isArray(parsed)) features = parsed.map(String);
+    } catch {
+      features = row.features.split('\n').map((s: string) => s.trim()).filter(Boolean);
+    }
+  }
+
+  return {
+    id: String(row.id),
+    name: String(row.name || 'Plano'),
+    description: row.description ? String(row.description) : '',
+    price: priceEur,
+    priceEur,
+    priceBrl,
+    billingType,
+    durationDays:
+      row.duration_days !== undefined && row.duration_days !== null
+        ? Number(row.duration_days)
+        : row.durationDays !== undefined && row.durationDays !== null
+        ? Number(row.durationDays)
+        : null,
+    currency: 'EUR',
+    maxBusinesses: Number(row.max_businesses ?? row.maxBusinesses ?? 1),
+    maxReviewsMonth: Number(row.max_reviews_month ?? row.maxReviewsMonth ?? 1000),
+    features,
+    isActive: row.is_active !== undefined ? Boolean(row.is_active) : row.isActive !== false,
+    sortOrder: Number(row.sort_order ?? row.sortOrder ?? 99),
+    updatedAt: row.updated_at || row.updatedAt || new Date().toISOString()
+  };
+}
+
 export async function getPlans(): Promise<Plan[]> {
+  try {
+    const { data, error } = await supabase
+      .from('saas_plans')
+      .select('*')
+      .order('sort_order', { ascending: true });
+
+    if (!error && Array.isArray(data) && data.length > 0) {
+      return data.map(mapPlanRow);
+    }
+  } catch (err) {
+    console.warn('[getPlans Supabase warning]:', err);
+  }
   return DEFAULT_PLANS;
 }
 
-export async function savePlan(_plan: Plan): Promise<void> {}
+export async function savePlan(plan: Plan): Promise<Plan> {
+  const now = new Date().toISOString();
+  const cleanId =
+    plan.id && plan.id.trim()
+      ? slugify(plan.id.trim()).replace(/-/g, '_')
+      : slugify(plan.name).replace(/-/g, '_') || `plan_${Date.now().toString(36)}`;
+
+  const payload = {
+    id: cleanId,
+    name: plan.name.trim(),
+    description: (plan.description || '').trim(),
+    price_eur: Number(plan.priceEur ?? plan.price ?? 0) || 0,
+    price_brl: Number(plan.priceBrl ?? 0) || 0,
+    billing_type: plan.billingType || 'mensal',
+    duration_days:
+      plan.durationDays !== undefined && plan.durationDays !== null && Number(plan.durationDays) > 0
+        ? Math.round(Number(plan.durationDays))
+        : null,
+    features: Array.isArray(plan.features) ? plan.features.map((f) => f.trim()).filter(Boolean) : [],
+    is_active: plan.isActive !== false,
+    sort_order: Number(plan.sortOrder ?? 10),
+    updated_at: now
+  };
+
+  const { data, error } = await supabase
+    .from('saas_plans')
+    .upsert([payload], { onConflict: 'id' })
+    .select('*')
+    .single();
+
+  if (error) {
+    throw new Error(`Erro Supabase (saas_plans): ${error.message}`);
+  }
+
+  notifyDataChanged();
+  return data ? mapPlanRow(data) : mapPlanRow(payload);
+}
+
+export async function deletePlan(planId: string): Promise<void> {
+  await deleteSupabaseRowStrict('saas_plans', planId);
+  notifyDataChanged();
+}
+
+// ==========================================
+// COUPON TEMPLATES (SUPABASE `coupon_templates`)
+// ==========================================
+export const COUPON_TEMPLATE_CATEGORIES: CouponTemplateCategory[] = [
+  'Geral',
+  'Barbearia',
+  'Estética & Beleza',
+  'Higienização',
+  'Restauração',
+  'Clínicas'
+];
+
+function mapCouponTemplateRow(row: any): CouponTemplate {
+  const bannerRaw = String(row.banner_type || row.bannerType || 'wide').toLowerCase();
+  const bannerType: CouponBannerType =
+    bannerRaw === 'thin' || bannerRaw === 'vertical' ? (bannerRaw as CouponBannerType) : 'wide';
+
+  const accessRaw = String(row.access_type || row.accessType || 'free').toLowerCase();
+  const accessType: CouponAccessType =
+    accessRaw === 'paid' || accessRaw === 'private' ? (accessRaw as CouponAccessType) : 'free';
+
+  const catRaw = String(row.category || 'Geral');
+  const category = (COUPON_TEMPLATE_CATEGORIES.includes(catRaw as CouponTemplateCategory)
+    ? catRaw
+    : 'Geral') as CouponTemplateCategory;
+
+  return {
+    id: String(row.id),
+    title: String(row.title || 'Modelo sem título'),
+    category,
+    imageUrl: String(row.image_url || row.imageUrl || ''),
+    bannerType,
+    accessType,
+    priceEur: Number(row.price_eur ?? row.priceEur ?? 0) || 0,
+    isActive: row.is_active !== undefined ? Boolean(row.is_active) : row.isActive !== false,
+    createdAt: row.created_at || row.createdAt || new Date().toISOString()
+  };
+}
+
+export async function getCouponTemplates(): Promise<CouponTemplate[]> {
+  try {
+    const { data, error } = await supabase
+      .from('coupon_templates')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      throw new Error(`Erro Supabase (coupon_templates): ${error.message}`);
+    }
+    return Array.isArray(data) ? data.map(mapCouponTemplateRow) : [];
+  } catch (err) {
+    console.warn('[getCouponTemplates warning]:', err);
+    return [];
+  }
+}
+
+export async function saveCouponTemplate(
+  template: Omit<CouponTemplate, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+): Promise<CouponTemplate> {
+  const now = new Date().toISOString();
+  const id =
+    template.id && template.id.trim()
+      ? template.id.trim()
+      : `tpl_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 6)}`;
+
+  const payload = {
+    id,
+    title: template.title.trim(),
+    category: template.category || 'Geral',
+    image_url: template.imageUrl.trim(),
+    banner_type: template.bannerType || 'wide',
+    access_type: template.accessType || 'free',
+    price_eur: template.accessType === 'paid' ? Number(template.priceEur) || 0 : 0,
+    is_active: template.isActive !== false,
+    created_at: template.createdAt || now
+  };
+
+  const { data, error } = await supabase
+    .from('coupon_templates')
+    .upsert([payload], { onConflict: 'id' })
+    .select('*')
+    .single();
+
+  if (error) {
+    throw new Error(`Erro Supabase (coupon_templates): ${error.message}`);
+  }
+
+  notifyDataChanged();
+  return data ? mapCouponTemplateRow(data) : mapCouponTemplateRow(payload);
+}
+
+export async function deleteCouponTemplate(id: string): Promise<void> {
+  await deleteSupabaseRowStrict('coupon_templates', id);
+  notifyDataChanged();
+}
+
+export async function setBusinessTemplateAccess(
+  business: Business,
+  templateId: string,
+  unlocked: boolean
+): Promise<string[]> {
+  const current = Array.isArray(business.unlockedTemplateIds) ? business.unlockedTemplateIds : [];
+  const nextSet = new Set(current.map(String));
+  if (unlocked) {
+    nextSet.add(templateId);
+  } else {
+    nextSet.delete(templateId);
+  }
+  const nextIds = Array.from(nextSet);
+  await updateBusiness(business.id, { unlockedTemplateIds: nextIds });
+  return nextIds;
+}
+
+// ==========================================
+// PLATFORM SETTINGS
+// ==========================================
+const PLATFORM_SETTINGS_STORAGE_KEY = 'reputaflow_platform_settings_v1';
 
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   id: 'default',
-  platformName: 'ReputaFlow',
-  supportEmail: 'suporte@reputaflow.com',
+  platformName: 'GlowfyHub',
+  supportEmail: 'suporte@glowfyhub.com',
+  supportWhatsapp: '+351 937 472 634',
   defaultGoogleReviewInstructions:
     'Agradecemos a sua avaliação sincera! O seu feedback ajuda outros clientes na comunidade.',
   allowPublicRegistration: false
 };
 
-export async function getPlatformSettings(): Promise<PlatformSettings> {
+export function getPlatformSettingsSync(): PlatformSettings {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(PLATFORM_SETTINGS_STORAGE_KEY);
+      if (raw) {
+        return { ...DEFAULT_PLATFORM_SETTINGS, ...JSON.parse(raw) };
+      }
+    } catch {}
+  }
   return DEFAULT_PLATFORM_SETTINGS;
 }
 
-export async function savePlatformSettings(_settings: Partial<PlatformSettings>): Promise<void> {}
+export async function getPlatformSettings(): Promise<PlatformSettings> {
+  return getPlatformSettingsSync();
+}
+
+export async function savePlatformSettings(settings: Partial<PlatformSettings>): Promise<PlatformSettings> {
+  const merged: PlatformSettings = {
+    ...getPlatformSettingsSync(),
+    ...settings
+  };
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(PLATFORM_SETTINGS_STORAGE_KEY, JSON.stringify(merged));
+    } catch {}
+  }
+  notifyDataChanged();
+  return merged;
+}

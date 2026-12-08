@@ -1,5 +1,5 @@
 // Service Worker for ReputaFlow / GlowfyHub PWA
-const CACHE_NAME = 'glowfyhub-v3';
+const CACHE_NAME = 'glowfyhub-v4';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',

@@ -41,6 +41,11 @@ export function getCustomDomainHostname(): string | null {
   return host;
 }
 
+export function isPublicReviewContext(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(getCustomDomainHostname() || extractReviewSlug() || extractNfcPlateId());
+}
+
 export function getPublicReviewUrl(slugOrId: string, customDomain?: string | null): string {
   const cleanDomain = normalizeCustomDomain(customDomain);
   if (cleanDomain) {

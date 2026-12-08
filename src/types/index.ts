@@ -13,6 +13,34 @@ export interface UserProfile {
 
 export type BusinessStatus = 'active' | 'pending' | 'suspended';
 
+export type SubscriptionStatus = 'trial' | 'active' | 'frozen';
+
+export type PlanBillingType = 'gratis_7d' | 'unico' | 'mensal' | 'anual';
+
+export type CouponTemplateCategory =
+  | 'Geral'
+  | 'Barbearia'
+  | 'Estética & Beleza'
+  | 'Higienização'
+  | 'Restauração'
+  | 'Clínicas';
+
+export type CouponBannerType = 'wide' | 'thin' | 'vertical';
+
+export type CouponAccessType = 'free' | 'paid' | 'private';
+
+export interface CouponTemplate {
+  id: string;
+  title: string;
+  category: CouponTemplateCategory;
+  imageUrl: string;
+  bannerType: CouponBannerType;
+  accessType: CouponAccessType;
+  priceEur: number;
+  isActive: boolean;
+  createdAt: string;
+}
+
 export interface Business {
   id: string;
   name: string;
@@ -29,6 +57,9 @@ export interface Business {
   qrThemeColor?: string;
   activePlan?: string;
   status?: BusinessStatus;
+  subscriptionStatus?: SubscriptionStatus;
+  trialEndsAt?: string | null;
+  unlockedTemplateIds?: string[];
   planId?: string;
   ownerId?: string;
   createdAt: string;
@@ -42,7 +73,7 @@ export interface Business {
   recoveryCouponValidityDays?: number;
   recoveryCouponRules?: string;
   recoveryBannerUrl?: string;
-  recoveryBannerType?: 'thin' | 'wide';
+  recoveryBannerType?: CouponBannerType;
 }
 
 export type CustomerStatus = 'active' | 'in_recovery' | 'recovered' | 'churned';
@@ -133,18 +164,26 @@ export interface Interaction {
 export interface Plan {
   id: string;
   name: string;
+  description?: string;
   price: number;
+  priceEur: number;
+  priceBrl: number;
+  billingType: PlanBillingType;
+  durationDays?: number | null;
   currency: string;
   maxBusinesses: number;
   maxReviewsMonth: number;
   features: string[];
   isActive: boolean;
+  sortOrder?: number;
+  updatedAt?: string;
 }
 
 export interface PlatformSettings {
   id: string;
   platformName: string;
   supportEmail: string;
+  supportWhatsapp?: string;
   defaultGoogleReviewInstructions: string;
   allowPublicRegistration: boolean;
   smsEnabled?: boolean;

@@ -1,38 +1,40 @@
 import React, { useState, useEffect } from 'react';
-import { Download, Smartphone, X } from 'lucide-react';
-import { extractReviewSlug } from '../../lib/urlHelper';
+import { Download, Smartphone, Share, PlusSquare, X, CheckCircle2 } from 'lucide-react';
+import { isPublicReviewContext } from '../../lib/urlHelper';
+import {
+  BeforeInstallPromptEvent,
+  getDeferredInstallPrompt,
+  clearDeferredInstallPrompt,
+  isRunningAsStandalonePWA
+} from '../../lib/pwaManager';
 
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+interface PWAInstallButtonProps {
+  variant?: 'login' | 'menu' | 'settings';
 }
 
-export const PWAInstallButton: React.FC = () => {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'menu' }) => {
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() =>
+    getDeferredInstallPrompt()
+  );
+  const [isInstalled, setIsInstalled] = useState<boolean>(() => isRunningAsStandalonePWA());
   const [isIOS, setIsIOS] = useState(false);
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const [showGuideModal, setShowGuideModal] = useState(false);
 
-  // If on public review page (?b=), do not render any install prompt
-  const isReviewPage = !!extractReviewSlug();
+  // Regra estrita: nunca exibir em rotas públicas (?b=slug, /r/slug, /qr/code) nem em domínios personalizados
+  const isPublic = isPublicReviewContext();
 
   useEffect(() => {
-    if (isReviewPage) return;
+    if (isPublic) return;
 
-    // Detect standalone mode (already installed)
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsInstalled(isStandalone);
+    setIsInstalled(isRunningAsStandalonePWA());
+    setDeferredPrompt(getDeferredInstallPrompt());
 
-    // Detect iOS devices
-    const userAgent = window.navigator.userAgent.toLowerCase();
-    const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
-    setIsIOS(isIOSDevice);
+    const ua = window.navigator.userAgent.toLowerCase();
+    setIsIOS(/iphone|ipad|ipod/.test(ua));
 
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    const handlePromptUpdate = () => {
+      setDeferredPrompt(getDeferredInstallPrompt());
+      setIsInstalled(isRunningAsStandalonePWA());
     };
 
     const handleAppInstalled = () => {
@@ -40,83 +42,155 @@ export const PWAInstallButton: React.FC = () => {
       setDeferredPrompt(null);
     };
 
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('pwa_install_prompt_changed', handlePromptUpdate);
     window.addEventListener('appinstalled', handleAppInstalled);
 
     return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('pwa_install_prompt_changed', handlePromptUpdate);
       window.removeEventListener('appinstalled', handleAppInstalled);
     };
-  }, [isReviewPage]);
+  }, [isPublic]);
 
-  if (isReviewPage || isInstalled) {
+  if (isPublic) {
     return null;
   }
 
-  const handleInstall = async () => {
-    if (!deferredPrompt) return;
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
+  if (isInstalled) {
+    if (variant === 'settings') {
+      return (
+        <div className="flex items-center gap-2.5 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-800 text-xs font-medium">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" strokeWidth={1.75} />
+          <span>Aplicação do Painel já instalada neste dispositivo.</span>
+        </div>
+      );
     }
+    return null;
+  }
+
+  const handleInstallClick = async () => {
+    const promptEvent = deferredPrompt || getDeferredInstallPrompt();
+    if (promptEvent) {
+      try {
+        await promptEvent.prompt();
+        const { outcome } = await promptEvent.userChoice;
+        if (outcome === 'accepted') {
+          setIsInstalled(true);
+          clearDeferredInstallPrompt();
+          setDeferredPrompt(null);
+        }
+      } catch {
+        setShowGuideModal(true);
+      }
+      return;
+    }
+
+    setShowGuideModal(true);
   };
 
-  if (deferredPrompt) {
+  const renderTrigger = () => {
+    if (variant === 'login') {
+      return (
+        <button
+          type="button"
+          onClick={handleInstallClick}
+          className="w-full h-11 px-4 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium rounded-xl text-xs border border-slate-200 transition flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <Download className="w-4 h-4 text-slate-500 shrink-0" strokeWidth={1.75} />
+          <span className="whitespace-nowrap">Instalar App do Painel</span>
+        </button>
+      );
+    }
+
+    if (variant === 'settings') {
+      return (
+        <button
+          type="button"
+          onClick={handleInstallClick}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl text-xs transition min-h-[42px] cursor-pointer whitespace-nowrap"
+        >
+          <Download className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+          <span>Instalar App do Painel</span>
+        </button>
+      );
+    }
+
+    // variant === 'menu'
     return (
       <button
-        onClick={handleInstall}
-        className="flex items-center gap-1.5 py-1.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
-        title="Instalar ReputaFlow no seu Android / PC"
+        type="button"
+        onClick={handleInstallClick}
+        className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl transition min-h-[42px] cursor-pointer"
       >
-        <Download className="w-3.5 h-3.5" />
-        <span className="hidden sm:inline">Instalar App</span>
-        <span className="sm:hidden">App</span>
+        <Smartphone className="w-4 h-4 text-slate-500 shrink-0" strokeWidth={1.75} />
+        <span className="whitespace-nowrap">Instalar App do Painel</span>
       </button>
     );
-  }
+  };
 
-  if (isIOS) {
-    return (
-      <>
-        <button
-          onClick={() => setShowIOSGuide(true)}
-          className="flex items-center gap-1.5 py-1.5 px-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
-          title="Instalar no iPhone"
-        >
-          <Smartphone className="w-3.5 h-3.5 text-indigo-600" />
-          <span className="hidden sm:inline">Instalar iOS</span>
-        </button>
+  return (
+    <>
+      {renderTrigger()}
 
-        {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 animate-fade-in">
-            <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl space-y-4 border border-slate-200">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <h3 className="text-base font-bold text-slate-900">Instalar no iPhone / iPad</h3>
-                <button
-                  onClick={() => setShowIOSGuide(false)}
-                  className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+      {showGuideModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-4 h-4 text-slate-700" strokeWidth={1.75} />
+                <h3 className="text-sm font-bold text-slate-900">Instalar App do Painel</h3>
               </div>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                1. Toque no botão <strong>Partilhar</strong> (ícone do quadrado com a seta para cima) na barra do Safari.<br />
-                2. Role para baixo e selecione <strong>Adicionar ao Ecrã Principal</strong>.
-              </p>
               <button
-                onClick={() => setShowIOSGuide(false)}
-                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition"
+                type="button"
+                onClick={() => setShowGuideModal(false)}
+                aria-label="Fechar"
+                className="p-2 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition cursor-pointer"
               >
-                Compreendi
+                <X className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </div>
-          </div>
-        )}
-      </>
-    );
-  }
 
-  return null;
+            {isIOS ? (
+              <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
+                <p>Para instalar o painel no seu iPhone ou iPad através do Safari:</p>
+                <ol className="space-y-2.5 list-decimal list-inside">
+                  <li className="flex items-start gap-2">
+                    <Share className="w-4 h-4 text-slate-700 shrink-0 mt-0.5" strokeWidth={1.75} />
+                    <span>
+                      Toque no botão <strong>Partilhar</strong> na barra inferior do Safari.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <PlusSquare className="w-4 h-4 text-slate-700 shrink-0 mt-0.5" strokeWidth={1.75} />
+                    <span>
+                      Deslize para baixo e selecione <strong>Adicionar ao ecrã principal</strong>.
+                    </span>
+                  </li>
+                </ol>
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
+                <p>Para instalar o painel diretamente no seu dispositivo:</p>
+                <ul className="space-y-2 list-disc list-inside">
+                  <li>
+                    <strong>Android (Chrome):</strong> toque no menu (<strong>⋮</strong>) no canto superior direito e selecione <strong>Instalar aplicação</strong> ou <strong>Adicionar ao ecrã principal</strong>.
+                  </li>
+                  <li>
+                    <strong>Computador (Chrome / Edge):</strong> clique no ícone de instalação na barra de endereço.
+                  </li>
+                </ul>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowGuideModal(false)}
+              className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition min-h-[42px] cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
 };

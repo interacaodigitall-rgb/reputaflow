@@ -13,6 +13,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { BrandLogo, BrandWordmark, BRAND_ICON_URL } from './BrandLogo';
 import { BusinessLogo } from './BusinessLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   activeTab: string;
@@ -113,7 +114,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   />
                   <span className="truncate">{selectedBusiness?.name || 'Aguardando Comércio'}</span>
                 </div>
-                <span className="w-2 h-2 rounded-full bg-[#34A853] shrink-0 ml-1 animate-pulse"></span>
+                <span className="w-2 h-2 rounded-full bg-[#34A853] shrink-0 ml-1"></span>
               </div>
             )}
           </div>
@@ -188,6 +189,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>Página Cliente</span>
           </button>
         </div>
+
+        {/* PWA Install inside Sidebar Menu */}
+        <PWAInstallButton variant="menu" />
 
         {/* User Card */}
         <div className="flex items-center justify-between pt-1">

@@ -70,36 +70,31 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <>
-      <header className="bg-white border-b border-gray-200 sticky top-0 z-30 px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between shadow-2xs">
-        {/* Left: Mobile Hamburger & Brand & Business Selector */}
-        <div className="flex items-center gap-2 sm:gap-3">
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
+        {/* Left: Mobile Hamburger + Merchant Logo & Name (Desktop: Business Selector) */}
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           {/* Mobile Hamburger Button */}
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
             aria-label="Abrir Menu de Navegação"
-            className="lg:hidden p-2 text-gray-700 hover:text-gray-950 hover:bg-gray-100 rounded-lg transition min-w-[44px] min-h-[44px] flex items-center justify-center -ml-1"
+            className="lg:hidden p-2 text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded-xl transition min-w-[44px] min-h-[44px] flex items-center justify-center -ml-2 shrink-0 cursor-pointer"
           >
-            <Menu className="w-5 h-5" />
+            <Menu className="w-5 h-5" strokeWidth={1.75} />
           </button>
 
-          <div className="flex lg:hidden items-center gap-1.5">
-            <BrandLogo size="sm" variant="light" />
-            <BrandWordmark className="text-sm" />
-          </div>
-
-          {/* Business Selector (or Merchant Business Badge) */}
-          <div className="flex items-center gap-2">
+          {/* Business Identity (Mobile & Desktop) */}
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             {isSuperAdmin ? (
               businesses.length > 0 ? (
-                <div className="relative">
+                <div className="relative min-w-0 max-w-[200px] sm:max-w-[240px]">
                   <select
                     value={selectedBusiness?.id || ''}
                     onChange={(e) => {
                       const b = businesses.find((item) => item.id === e.target.value);
                       if (b) setSelectedBusiness(b);
                     }}
-                    className="text-xs font-semibold py-2 px-3 bg-white hover:bg-gray-50 text-gray-800 rounded-lg border border-gray-300 outline-none focus:border-[#4285F4] focus:ring-2 focus:ring-[#4285F4]/20 cursor-pointer max-w-[150px] sm:max-w-[200px] truncate min-h-[38px] transition"
+                    className="w-full text-xs font-semibold py-2 px-3 bg-white hover:bg-slate-50 text-slate-800 rounded-xl border border-slate-300 outline-none focus:border-slate-900 cursor-pointer truncate min-h-[40px] transition"
                   >
                     {businesses.map((biz) => (
                       <option key={biz.id} value={biz.id}>
@@ -109,73 +104,83 @@ export const Header: React.FC<HeaderProps> = ({
                   </select>
                 </div>
               ) : (
-                <div className="py-1.5 px-3 bg-gray-50 text-gray-500 rounded-lg border border-gray-200 text-xs font-semibold">
+                <div className="py-1.5 px-3 bg-slate-50 text-slate-500 rounded-xl border border-slate-200 text-xs font-semibold truncate">
                   Sem comércios
                 </div>
               )
             ) : (
-              <div className="py-1.5 px-2.5 sm:px-3 bg-gray-50 text-gray-900 rounded-lg border border-gray-200 text-xs font-bold truncate max-w-[140px] sm:max-w-[200px] flex items-center gap-1.5 min-h-[38px]">
+              <div className="flex items-center gap-2.5 min-w-0 max-w-full">
                 <BusinessLogo
                   url={selectedBusiness?.logoUrl}
                   name={selectedBusiness?.name || 'Comércio'}
-                  size="xs"
-                  rounded="rounded-md"
+                  size="sm"
+                  rounded="rounded-xl"
+                  className="shrink-0"
                 />
-                <span className="truncate">{selectedBusiness?.name || 'Aguardando Comércio'}</span>
+                <div className="min-w-0">
+                  <span className="block text-sm font-bold text-slate-900 truncate leading-tight">
+                    {selectedBusiness?.name || 'Aguardando Comércio'}
+                  </span>
+                  {selectedBusiness?.category && (
+                    <span className="hidden sm:block text-[11px] text-slate-500 truncate leading-tight">
+                      {selectedBusiness.category}
+                    </span>
+                  )}
+                </div>
               </div>
             )}
 
             {selectedBusiness?.googleReviewUrl && (
-              <span className="hidden md:inline-flex items-center gap-1 text-[11px] font-semibold text-[#137333] bg-[#34A853]/10 px-2.5 py-0.5 rounded-full border border-[#34A853]/25">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#34A853]"></span>
+              <span className="hidden xl:inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200/80 shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                 Google Conectado
               </span>
             )}
           </div>
         </div>
 
-        {/* Right Controls */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5">
-          {/* PWA Install on Top Bar */}
-          <PWAInstallButton />
-
-          {/* Quick Review Test Button */}
+        {/* Right Controls: Mobile (< lg) shows ONLY 1 compact "Ver Página" button; Desktop (lg+) shows full controls without PWA */}
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Quick Review Page Button */}
           <button
+            type="button"
             onClick={onOpenReviewPreview}
-            className="flex items-center justify-center gap-1.5 py-2 px-2.5 sm:px-3.5 bg-[#4285F4]/10 hover:bg-[#4285F4]/15 text-[#1A73E8] border border-[#4285F4]/20 rounded-lg text-xs font-semibold transition min-h-[38px] cursor-pointer"
-            title="Ver como cliente"
+            className="flex items-center justify-center gap-1.5 py-2 px-3 sm:px-3.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold transition min-h-[40px] whitespace-nowrap shrink-0 cursor-pointer"
+            title="Abrir página pública de avaliação"
           >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Página de Avaliação</span>
-            <span className="sm:hidden">Avaliar</span>
+            <ExternalLink className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+            <span className="hidden lg:inline">Página de Avaliação</span>
+            <span className="lg:hidden">Ver Página</span>
           </button>
 
-          {/* QR Code Quick Button */}
+          {/* Desktop-only QR Code Quick Button */}
           <button
+            type="button"
             onClick={onOpenQrModal}
-            className="p-2 sm:py-2 sm:px-3 bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5 min-h-[38px] min-w-[38px] shadow-2xs cursor-pointer"
+            className="hidden lg:flex py-2 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold transition items-center justify-center gap-1.5 min-h-[40px] whitespace-nowrap cursor-pointer"
             title="Ver QR Code"
           >
-            <QrCode className="w-4 h-4 text-[#4285F4]" />
-            <span className="hidden sm:inline">QR Code</span>
+            <QrCode className="w-4 h-4 text-slate-600" strokeWidth={1.75} />
+            <span>QR Code</span>
           </button>
 
-          {/* Super Admin Switch Shortcut (ONLY for Super Admin) */}
+          {/* Desktop-only Super Admin Switch Shortcut */}
           {isSuperAdmin && (
             <button
+              type="button"
               onClick={onNavigateToSuperAdmin}
-              className="hidden sm:flex items-center gap-1.5 py-2 px-3 bg-[#EA4335]/10 hover:bg-[#EA4335]/15 text-[#C5221F] rounded-lg text-xs font-semibold border border-[#EA4335]/25 transition min-h-[38px] cursor-pointer"
+              className="hidden lg:flex items-center gap-1.5 py-2 px-3 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl text-xs font-semibold border border-rose-200 transition min-h-[40px] whitespace-nowrap cursor-pointer"
               title="Super Admin"
             >
-              <ShieldAlert className="w-3.5 h-3.5 text-[#EA4335]" />
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-600" strokeWidth={1.75} />
               <span>Super Admin</span>
             </button>
           )}
 
-          {/* Auth status */}
+          {/* Desktop-only Auth status */}
           {currentUser ? (
-            <div className="flex items-center gap-1.5 sm:gap-2 pl-1.5 sm:pl-2 border-l border-gray-200">
-              <div className="w-8 h-8 rounded-full overflow-hidden bg-white border border-gray-200 flex items-center justify-center shrink-0">
+            <div className="hidden lg:flex items-center gap-2 pl-2 border-l border-slate-200">
+              <div className="w-8 h-8 rounded-full overflow-hidden bg-white border border-slate-200 flex items-center justify-center shrink-0">
                 {currentUser?.photoURL && !avatarError ? (
                   <img
                     src={currentUser.photoURL}
@@ -193,17 +198,19 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </div>
               <button
+                type="button"
                 onClick={signOut}
                 title="Sair"
-                className="p-2 text-gray-400 hover:text-gray-700 rounded-lg min-w-[36px] min-h-[36px] flex items-center justify-center cursor-pointer transition"
+                className="p-2 text-slate-400 hover:text-slate-700 rounded-xl min-w-[36px] min-h-[36px] flex items-center justify-center cursor-pointer transition"
               >
-                <LogOut className="w-4 h-4" />
+                <LogOut className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </div>
           ) : (
             <button
+              type="button"
               onClick={signInWithGoogle}
-              className="py-2 px-3.5 bg-[#4285F4] hover:bg-[#3367D6] text-white text-xs font-semibold rounded-lg transition shadow-xs min-h-[38px] cursor-pointer"
+              className="hidden lg:inline-flex py-2 px-3.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition min-h-[40px] cursor-pointer"
             >
               Entrar
             </button>
@@ -357,15 +364,18 @@ export const Header: React.FC<HeaderProps> = ({
                       </button>
 
                       <button
+                        type="button"
                         onClick={() => {
                           setMobileMenuOpen(false);
                           onOpenReviewPreview();
                         }}
-                        className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-[#4285F4] hover:bg-[#3367D6] text-white text-xs font-semibold rounded-lg shadow-xs transition min-h-[44px]"
+                        className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition min-h-[44px] cursor-pointer"
                       >
-                        <ExternalLink className="w-4 h-4" />
+                        <ExternalLink className="w-4 h-4" strokeWidth={1.75} />
                         <span>Testar Página do Cliente</span>
                       </button>
+
+                      <PWAInstallButton variant="menu" />
                     </div>
                   </div>
                 </div>

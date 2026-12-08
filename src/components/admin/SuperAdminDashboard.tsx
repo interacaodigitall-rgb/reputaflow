@@ -34,21 +34,25 @@ import {
   Radio,
   Wand2,
   Loader2,
-  Globe
+  Globe,
+  Ticket,
+  CalendarPlus,
+  Crown,
+  Phone
 } from 'lucide-react';
-import { Business, Customer, Review, RecoveryCase, Plan, PlatformSettings } from '../../types';
+import { Business, Customer, Review, RecoveryCase, Plan, PlatformSettings, SubscriptionStatus } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import {
   createBusiness,
   updateBusiness,
   deleteBusiness,
-  savePlan,
   savePlatformSettings,
   uploadImage,
-  isMatchingBusiness
+  isMatchingBusiness,
+  getBusinessSubscriptionState,
+  formatPlanBillingLabel
 } from '../../lib/dbService';
 import {
-  getPublicReviewUrl,
   getMerchantReviewUrl,
   normalizeCustomDomain,
   slugify,
@@ -58,6 +62,8 @@ import {
 import { QrCodeModal } from '../common/QrCodeModal';
 import { BusinessLogo } from '../common/BusinessLogo';
 import { NfcPlatesManagement } from './NfcPlatesManagement';
+import { SaasPlansManager } from './SaasPlansManager';
+import { CouponTemplatesManager } from './CouponTemplatesManager';
 
 interface SuperAdminDashboardProps {
   businesses: Business[];
@@ -66,6 +72,8 @@ interface SuperAdminDashboardProps {
   allRecoveryCases: RecoveryCase[];
   plans: Plan[];
   settings: PlatformSettings | null;
+  onPlansUpdated: (plans: Plan[]) => void;
+  onSettingsUpdated?: (settings: PlatformSettings) => void;
   onImpersonateBusiness: (business: Business) => void;
 }
 
@@ -76,10 +84,12 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   allRecoveryCases,
   plans,
   settings,
+  onPlansUpdated,
+  onSettingsUpdated,
   onImpersonateBusiness
 }) => {
   const { changePassword, currentUser, updateBusinessInState } = useAuth();
-  const [activeTab, setActiveTab] = useState<'merchants' | 'plans' | 'settings' | 'nfc'>('merchants');
+  const [activeTab, setActiveTab] = useState<'merchants' | 'plans' | 'templates' | 'settings' | 'nfc'>('merchants');
   const [searchBiz, setSearchBiz] = useState('');
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
   const [qrModalBiz, setQrModalBiz] = useState<Business | null>(null);
@@ -113,7 +123,21 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             email: String(row.email || ''),
             address: String(row.address || ''),
             status: (row.status === 'suspended' || row.status === 'pending') ? row.status : 'active',
-            planId: String(row.plan_id || row.planId || 'plan_pro'),
+            planId: String(row.plan_id || row.planId || 'trial_7d'),
+            subscriptionStatus:
+              row.subscription_status === 'trial' ||
+              row.subscription_status === 'active' ||
+              row.subscription_status === 'frozen'
+                ? row.subscription_status
+                : row.status === 'suspended'
+                ? 'frozen'
+                : 'active',
+            trialEndsAt: row.trial_ends_at ?? row.trialEndsAt ?? null,
+            unlockedTemplateIds: Array.isArray(row.unlocked_template_ids)
+              ? row.unlocked_template_ids.map(String)
+              : Array.isArray(row.unlockedTemplateIds)
+              ? row.unlockedTemplateIds.map(String)
+              : [],
             ownerId: String(row.owner_id || row.ownerId || ''),
             googleReviewUrl: row.google_review_url || row.googleReviewUrl || undefined,
             logoUrl: row.logo_url || row.logoUrl || undefined,
@@ -134,7 +158,9 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             recoveryCouponRules: row.recovery_coupon_rules ?? undefined,
             recoveryBannerUrl: row.recovery_banner_url ?? undefined,
             recoveryBannerType:
-              row.recovery_banner_type === 'thin' || row.recovery_banner_type === 'wide'
+              row.recovery_banner_type === 'thin' ||
+              row.recovery_banner_type === 'wide' ||
+              row.recovery_banner_type === 'vertical'
                 ? row.recovery_banner_type
                 : undefined
           }));
@@ -195,7 +221,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [newBizEmail, setNewBizEmail] = useState('');
   const [newBizPassword, setNewBizPassword] = useState('');
   const [newBizAddress, setNewBizAddress] = useState('');
-  const [newBizPlan, setNewBizPlan] = useState('plan_pro');
+  const [newBizPlan, setNewBizPlan] = useState('trial_7d');
   const [newBizGoogleUrl, setNewBizGoogleUrl] = useState('');
   const [newBizLogoUrl, setNewBizLogoUrl] = useState('');
   const [uploadingModalLogo, setUploadingModalLogo] = useState(false);
@@ -250,9 +276,12 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     }
   };
 
-  // Business Deletion Modal State
+  // Business Deletion & Plan Activation Modal States
   const [businessToDelete, setBusinessToDelete] = useState<{ id: string; name: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [planChangeBiz, setPlanChangeBiz] = useState<Business | null>(null);
+  const [savingPlanChange, setSavingPlanChange] = useState(false);
+  const [busySubBizId, setBusySubBizId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Edit Business Modal State (Passo 1 & 2)
@@ -344,6 +373,24 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
       const cleanCustomDomain = normalizeCustomDomain(editBizCustomDomain);
 
+      const selectedPlanObj = plans.find((p) => p.id === editBizPlan);
+      const isTrialPlan =
+        editBizPlan === 'trial_7d' || selectedPlanObj?.billingType === 'gratis_7d';
+
+      let nextSubStatus: SubscriptionStatus = editingBusiness.subscriptionStatus || 'active';
+      let nextTrialEndsAt: string | null = editingBusiness.trialEndsAt ?? null;
+
+      if (editBizPlan !== editingBusiness.planId) {
+        if (isTrialPlan) {
+          const days = selectedPlanObj?.durationDays || 7;
+          nextSubStatus = 'trial';
+          nextTrialEndsAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+        } else {
+          nextSubStatus = 'active';
+          nextTrialEndsAt = null;
+        }
+      }
+
       // PASSO 1: BLINDAGEM DO PAYLOAD DE UPDATE (inclui explicitamente name, slug e customDomain)
       const payload: Partial<Business> = {
         name: cleanName,
@@ -354,6 +401,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         email: editBizEmail.trim(),
         address: editBizAddress.trim(),
         planId: editBizPlan,
+        subscriptionStatus: editBizStatus === 'suspended' ? 'frozen' : nextSubStatus,
+        trialEndsAt: nextTrialEndsAt,
         currency: editBizCurrency,
         googleReviewUrl: normalizedGoogleUrl || undefined,
         logoUrl: editBizLogoUrl.trim() || undefined,
@@ -397,11 +446,24 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   // Settings State
   const [platformName, setPlatformName] = useState(settings?.platformName || 'ReputaFlow');
   const [supportEmail, setSupportEmail] = useState(settings?.supportEmail || 'suporte@reputaflow.com');
+  const [supportWhatsapp, setSupportWhatsapp] = useState(settings?.supportWhatsapp || '351910000000');
   const [defaultGoogleInstructions, setDefaultGoogleInstructions] = useState(
     settings?.defaultGoogleReviewInstructions ||
       'Agradecemos a sua avaliação sincera! O seu feedback ajuda outros clientes na comunidade.'
   );
   const [savingSettings, setSavingSettings] = useState(false);
+
+  useEffect(() => {
+    if (settings) {
+      setPlatformName(settings.platformName || 'ReputaFlow');
+      setSupportEmail(settings.supportEmail || 'suporte@reputaflow.com');
+      setSupportWhatsapp(settings.supportWhatsapp || '351910000000');
+      setDefaultGoogleInstructions(
+        settings.defaultGoogleReviewInstructions ||
+          'Agradecemos a sua avaliação sincera! O seu feedback ajuda outros clientes na comunidade.'
+      );
+    }
+  }, [settings?.platformName, settings?.supportEmail, settings?.supportWhatsapp]);
 
   // Global Metrics (Section 7)
   const globalStats = useMemo(() => {
@@ -473,6 +535,13 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       const ownerId = currentUser?.uid || `owner_${finalSlug}_${Date.now().toString(36).slice(-4)}`;
 
       const cleanCustomDomain = normalizeCustomDomain(newBizCustomDomain);
+      const selectedPlanObj = plans.find((p) => p.id === newBizPlan);
+      const isTrialSelected =
+        newBizPlan === 'trial_7d' || selectedPlanObj?.billingType === 'gratis_7d';
+      const trialDays = selectedPlanObj?.durationDays || 7;
+      const trialEndsAt = isTrialSelected
+        ? new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString()
+        : null;
 
       const businessData: Omit<Business, 'id'> = {
         name: newBizName.trim(),
@@ -484,6 +553,9 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         address: newBizAddress.trim(),
         status: 'active',
         planId: newBizPlan,
+        subscriptionStatus: isTrialSelected ? 'trial' : 'active',
+        trialEndsAt,
+        unlockedTemplateIds: [],
         ownerId,
         currency: newBizCurrency,
         createdAt: new Date().toISOString(),
@@ -531,14 +603,78 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     }
   };
 
-  const handleToggleStatus = async (biz: Business) => {
-    const nextStatus = biz.status === 'active' ? 'suspended' : 'active';
+  const syncUpdatedBizLocally = (updatedBiz: Business) => {
+    updateBusinessInState(updatedBiz);
+    setDirectBusinesses((prev) =>
+      prev.map((item) => (item.id === updatedBiz.id ? { ...item, ...updatedBiz } : item))
+    );
+  };
+
+  const handleRenewTrial7Days = async (biz: Business) => {
+    setBusySubBizId(biz.id);
     try {
-      await updateBusiness(biz.id, { status: nextStatus });
-      showToast(`Estado de "${biz.name}" alterado para ${nextStatus === 'active' ? 'Ativo' : 'Suspenso'}.`, 'success');
-    } catch (err) {
-      console.error('Error toggling status:', err);
-      showToast('Erro ao alterar estado do estabelecimento.', 'error');
+      const nextEndsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      const payload: Partial<Business> = {
+        subscriptionStatus: 'trial',
+        trialEndsAt: nextEndsAt,
+        status: 'active'
+      };
+      await updateBusiness(biz.id, payload);
+      syncUpdatedBizLocally({ ...biz, ...payload });
+      showToast(`Teste grátis de "${biz.name}" renovado por +7 dias.`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao renovar teste de 7 dias.', 'error');
+    } finally {
+      setBusySubBizId(null);
+    }
+  };
+
+  const handleActivatePlanForBiz = async (biz: Business, plan: Plan) => {
+    setSavingPlanChange(true);
+    try {
+      const isTrial = plan.id === 'trial_7d' || plan.billingType === 'gratis_7d';
+      const payload: Partial<Business> = {
+        planId: plan.id,
+        subscriptionStatus: isTrial ? 'trial' : 'active',
+        trialEndsAt: isTrial
+          ? new Date(Date.now() + (plan.durationDays || 7) * 24 * 60 * 60 * 1000).toISOString()
+          : null,
+        status: 'active'
+      };
+      await updateBusiness(biz.id, payload);
+      syncUpdatedBizLocally({ ...biz, ...payload });
+      setPlanChangeBiz(null);
+      showToast(
+        `Plano "${plan.name}" ativado para "${biz.name}". Painel descongelado.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao alterar o plano do estabelecimento.', 'error');
+    } finally {
+      setSavingPlanChange(false);
+    }
+  };
+
+  const handleToggleFreeze = async (biz: Business) => {
+    const subInfo = getBusinessSubscriptionState(biz);
+    const shouldFreeze = !subInfo.isFrozen;
+    setBusySubBizId(biz.id);
+    try {
+      const payload: Partial<Business> = shouldFreeze
+        ? { subscriptionStatus: 'frozen', status: 'suspended' }
+        : { subscriptionStatus: 'active', trialEndsAt: null, status: 'active' };
+      await updateBusiness(biz.id, payload);
+      syncUpdatedBizLocally({ ...biz, ...payload });
+      showToast(
+        shouldFreeze
+          ? `Painel de "${biz.name}" congelado.`
+          : `Painel de "${biz.name}" descongelado e ativo.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao alterar estado do painel.', 'error');
+    } finally {
+      setBusySubBizId(null);
     }
   };
 
@@ -547,6 +683,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     setDeleting(true);
     try {
       await deleteBusiness(businessToDelete.id);
+      setDirectBusinesses((prev) => prev.filter((item) => item.id !== businessToDelete.id));
       showToast(`Estabelecimento "${businessToDelete.name}" excluído com sucesso!`, 'success');
     } catch (err) {
       console.error('Error deleting business:', err);
@@ -561,16 +698,22 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     e.preventDefault();
     setSavingSettings(true);
     try {
-      await savePlatformSettings({
+      const updatedSettings: PlatformSettings = {
         id: 'global',
         platformName,
         supportEmail,
+        supportWhatsapp: supportWhatsapp.replace(/\D/g, '') || '351910000000',
         defaultGoogleReviewInstructions: defaultGoogleInstructions,
         allowPublicRegistration: true
-      });
-      alert('Configurações globais salvas com sucesso!');
-    } catch (err) {
+      };
+      await savePlatformSettings(updatedSettings);
+      if (onSettingsUpdated) {
+        onSettingsUpdated(updatedSettings);
+      }
+      showToast('Parâmetros globais guardados com sucesso!', 'success');
+    } catch (err: any) {
       console.error('Error saving settings:', err);
+      showToast(err?.message || 'Erro ao guardar parâmetros globais.', 'error');
     } finally {
       setSavingSettings(false);
     }
@@ -698,38 +841,54 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('plans')}
-          className={`py-2 px-4 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap min-h-[40px] ${
+          className={`py-2 px-4 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap min-h-[40px] cursor-pointer ${
             activeTab === 'plans'
               ? 'bg-slate-900 text-white shadow-xs'
               : 'text-slate-600 hover:bg-slate-100'
           }`}
         >
-          <DollarSign className="w-4 h-4" />
+          <DollarSign className="w-4 h-4" strokeWidth={1.75} />
           <span>Planos SaaS ({plans.length})</span>
         </button>
 
         <button
+          type="button"
+          onClick={() => setActiveTab('templates')}
+          className={`py-2 px-4 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap min-h-[40px] cursor-pointer ${
+            activeTab === 'templates'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Ticket className="w-4 h-4" strokeWidth={1.75} />
+          <span>Modelos de Cupões</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('settings')}
-          className={`py-2 px-4 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap min-h-[40px] ${
+          className={`py-2 px-4 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap min-h-[40px] cursor-pointer ${
             activeTab === 'settings'
               ? 'bg-slate-900 text-white shadow-xs'
               : 'text-slate-600 hover:bg-slate-100'
           }`}
         >
-          <Sliders className="w-4 h-4" />
+          <Sliders className="w-4 h-4" strokeWidth={1.75} />
           <span>Parâmetros Globais</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('nfc')}
-          className={`py-2 px-4 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap min-h-[40px] ${
+          className={`py-2 px-4 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap min-h-[40px] cursor-pointer ${
             activeTab === 'nfc'
               ? 'bg-[#4285F4] text-white shadow-xs'
               : 'text-[#1A73E8] bg-[#4285F4]/10 hover:bg-[#4285F4]/15 border border-[#4285F4]/25'
           }`}
         >
-          <QrCode className="w-4 h-4" />
+          <QrCode className="w-4 h-4" strokeWidth={1.75} />
           <span>Gestão de Placas NFC / QR Dinâmico</span>
         </button>
       </div>
@@ -777,6 +936,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                       (c) => isMatchingBusiness(c.businessId, b.id) || isMatchingBusiness(c.businessId, b.slug)
                     ).length;
 
+                    const bizPlanObj = plans.find((p) => p.id === b.planId);
+                    const subInfo = getBusinessSubscriptionState(b);
+                    const isBusySub = busySubBizId === b.id;
+
                     return (
                     <tr key={b.id} className="hover:bg-slate-50/70 transition">
                       <td className="py-3.5 px-4">
@@ -793,7 +956,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                             {b.customDomain && (
                               <div className="mt-1">
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[10px] font-mono font-semibold">
-                                  <span aria-hidden="true">🌐</span>
+                                  <Globe className="w-3 h-3 shrink-0" strokeWidth={1.75} />
                                   <span>{b.customDomain}</span>
                                 </span>
                               </div>
@@ -805,13 +968,13 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                         {b.category || 'Não definido'}
                       </td>
                       <td className="py-3.5 px-4">
-                        <div className="flex items-center gap-1.5 font-bold text-slate-800">
+                        <div className="flex items-center gap-1.5 font-bold text-slate-800 tabular-nums">
                           <span>{bizAvg}</span>
                           <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
                           <span className="text-[11px] font-normal text-slate-500">({bizReviews.length})</span>
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          {bizReviews.length === 0 ? 'Sem avaliações (Zerado)' : `${bizCases} caso(s) recup.`}
+                          {bizReviews.length === 0 ? 'Sem avaliações' : `${bizCases} caso(s) recup.`}
                         </div>
                       </td>
                       <td className="py-3.5 px-4">
@@ -819,25 +982,51 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                         <div className="text-[11px] text-slate-400">{b.email}</div>
                       </td>
                       <td className="py-3.5 px-4">
-                        <span className="capitalize px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-semibold text-[11px]">
-                          {b.planId?.replace('plan_', '') || 'Standard'}
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 font-semibold text-[11px] whitespace-nowrap">
+                          {bizPlanObj?.name || b.planId?.replace('plan_', '') || 'Standard'}
                         </span>
                       </td>
                       <td className="py-3.5 px-4">
                         <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                            b.status === 'active'
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-semibold whitespace-nowrap tabular-nums ${
+                            subInfo.state === 'active'
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : subInfo.state === 'trial'
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
                               : 'bg-rose-50 text-rose-700 border border-rose-200'
                           }`}
                         >
-                          {b.status === 'active' ? 'Ativo' : 'Suspenso'}
+                          {subInfo.label}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex items-center justify-end gap-1 flex-wrap">
+                          {/* +7 Dias (Renovar Teste) */}
+                          <button
+                            type="button"
+                            disabled={isBusySub}
+                            onClick={() => handleRenewTrial7Days(b)}
+                            title="Renovar teste grátis (+7 dias)"
+                            className="py-1 px-2 rounded-lg text-[11px] font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/80 transition inline-flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                          >
+                            <CalendarPlus className="w-3 h-3" strokeWidth={1.75} />
+                            <span>+7 Dias</span>
+                          </button>
+
+                          {/* Alterar / Ativar Plano */}
+                          <button
+                            type="button"
+                            onClick={() => setPlanChangeBiz(b)}
+                            title="Alterar ou ativar plano pago"
+                            className="py-1 px-2 rounded-lg text-[11px] font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/80 transition inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                          >
+                            <Crown className="w-3 h-3" strokeWidth={1.75} />
+                            <span>Plano</span>
+                          </button>
+
                           {/* Copiar Link de Avaliação */}
                           <button
+                            type="button"
                             onClick={() => {
                               const url = getMerchantReviewUrl(b);
                               navigator.clipboard.writeText(url);
@@ -845,7 +1034,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                               setTimeout(() => setCopiedBizId(null), 2500);
                             }}
                             title="Copiar link de avaliação pública"
-                            className={`p-1.5 rounded-lg text-xs transition flex items-center gap-1 ${
+                            className={`p-1.5 rounded-lg text-xs transition flex items-center gap-1 cursor-pointer ${
                               copiedBizId === b.id
                                 ? 'bg-emerald-50 text-emerald-700 font-bold border border-emerald-200'
                                 : 'text-slate-400 hover:text-indigo-600 hover:bg-indigo-50'
@@ -860,9 +1049,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
                           {/* Ver QR Code */}
                           <button
+                            type="button"
                             onClick={() => setQrModalBiz(b)}
                             title="Ver e descarregar QR Code deste estabelecimento"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition cursor-pointer"
                           >
                             <QrCode className="w-3.5 h-3.5" />
                           </button>
@@ -880,41 +1070,46 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
                           {/* Aceder ao CRM */}
                           <button
+                            type="button"
                             onClick={() => onImpersonateBusiness(b)}
                             title="Aceder ao CRM deste estabelecimento"
-                            className="py-1 px-2.5 rounded-lg text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition flex items-center gap-1 ml-1"
+                            className="py-1 px-2.5 rounded-lg text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           >
                             <LogIn className="w-3.5 h-3.5" />
-                            <span>Aceder ao CRM</span>
+                            <span>CRM</span>
                           </button>
 
-                          {/* Editar Estabelecimento (Passo 1 & 2) */}
+                          {/* Editar Estabelecimento */}
                           <button
+                            type="button"
                             onClick={() => handleOpenEditModal(b)}
                             title="Editar dados deste estabelecimento"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition cursor-pointer"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
 
-                          {/* Suspender / Ativar */}
+                          {/* Congelar / Descongelar */}
                           <button
-                            onClick={() => handleToggleStatus(b)}
-                            title={b.status === 'active' ? 'Suspender comerciante' : 'Ativar comerciante'}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+                            type="button"
+                            disabled={isBusySub}
+                            onClick={() => handleToggleFreeze(b)}
+                            title={subInfo.isFrozen ? 'Descongelar painel' : 'Congelar painel'}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer disabled:opacity-50"
                           >
-                            {b.status === 'active' ? (
-                              <Lock className="w-4 h-4 text-amber-500" />
-                            ) : (
+                            {subInfo.isFrozen ? (
                               <Unlock className="w-4 h-4 text-emerald-600" />
+                            ) : (
+                              <Lock className="w-4 h-4 text-amber-500" />
                             )}
                           </button>
 
                           {/* Delete */}
                           <button
+                            type="button"
                             onClick={() => setBusinessToDelete({ id: b.id, name: b.name })}
                             title="Excluir"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -954,57 +1149,22 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         </div>
       )}
 
-      {/* TAB 2: PLANS */}
+      {/* TAB 2: PLANS (100% Editável via Supabase saas_plans) */}
       {activeTab === 'plans' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {plans.map((p) => (
-            <div
-              key={p.id}
-              className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs flex flex-col justify-between"
-            >
-              <div className="space-y-4">
-                <div className="flex justify-between items-center">
-                  <h3 className="text-base font-bold text-slate-900">{p.name}</h3>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[11px]">
-                    Ativo
-                  </span>
-                </div>
+        <SaasPlansManager
+          plans={plans}
+          onPlansUpdated={onPlansUpdated}
+          onNotify={showToast}
+        />
+      )}
 
-                <div className="flex items-baseline gap-1">
-                  <span className="text-xs text-indigo-600 font-bold">
-                    {p.currency === 'EUR' ? '€' : 'R$'}
-                  </span>
-                  <span className="text-3xl font-black text-slate-900">{p.price}</span>
-                  <span className="text-xs text-slate-400">/mês</span>
-                </div>
-
-                <div className="text-xs text-slate-600 space-y-1">
-                  <div>• Limite de {p.maxBusinesses} estabelecimento(s)</div>
-                  <div>• Até {p.maxReviewsMonth} avaliações/mês</div>
-                </div>
-
-                <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                  <span className="text-[10px] uppercase font-bold text-slate-400">Recursos:</span>
-                  {p.features?.map((f, idx) => (
-                    <div key={idx} className="text-xs text-slate-600 flex items-center gap-1.5">
-                      <CheckCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                      <span>{f}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="pt-6">
-                <button
-                  onClick={() => alert(`Plano ${p.name} configurado no sistema.`)}
-                  className="w-full py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl text-xs transition"
-                >
-                  Editar Limites
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+      {/* TAB 2.5: BIBLIOTECA DE MODELOS DE CUPÕES */}
+      {activeTab === 'templates' && (
+        <CouponTemplatesManager
+          businesses={effectiveBusinesses}
+          onBusinessUpdated={syncUpdatedBizLocally}
+          onNotify={showToast}
+        />
       )}
 
       {/* TAB 3: PLATFORM SETTINGS */}
@@ -1038,6 +1198,23 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                   onChange={(e) => setSupportEmail(e.target.value)}
                   className="w-full text-xs p-2.5 rounded-xl border border-slate-200 outline-none focus:ring-2 focus:ring-indigo-500"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                  <Phone className="w-3.5 h-3.5 text-emerald-600" strokeWidth={1.75} />
+                  <span>WhatsApp Oficial do Super Admin (com código do país)</span>
+                </label>
+                <input
+                  type="text"
+                  value={supportWhatsapp}
+                  onChange={(e) => setSupportWhatsapp(e.target.value)}
+                  placeholder="Ex: 351910000000"
+                  className="w-full text-xs p-2.5 rounded-xl border border-slate-200 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                />
+                <span className="text-[10px] text-slate-400 mt-1 block">
+                  Utilizado nos botões de ativação de planos após teste de 7 dias e desbloqueio de modelos de cupões.
+                </span>
               </div>
 
               <div>
@@ -1119,10 +1296,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         <NfcPlatesManagement businesses={effectiveBusinesses} />
       )}
 
-      {/* Modal: Criar Comerciante (Section 1 requirement) */}
+      {/* Modal: Criar Comerciante */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-3xl border border-slate-200 max-w-lg w-full p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-3 sm:p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
             <h2 className="text-base font-bold text-slate-900">Criar Novo Comerciante</h2>
 
             {createError && (
@@ -1153,7 +1330,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Slug da URL *
@@ -1177,11 +1354,13 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                   <select
                     value={newBizPlan}
                     onChange={(e) => setNewBizPlan(e.target.value)}
-                    className="w-full text-xs p-2.5 rounded-xl border border-slate-200 outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-200 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
                   >
-                    <option value="plan_starter">Starter (R$ 99)</option>
-                    <option value="plan_pro">Profissional (R$ 199)</option>
-                    <option value="plan_enterprise">Enterprise (R$ 399)</option>
+                    {plans.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.billingType === 'gratis_7d' ? 'Grátis 7d' : `${Number(p.priceEur || 0).toFixed(0)}€`})
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -1499,10 +1678,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         </div>
       )}
 
-      {/* Edit Business Modal (Passo 1 & 2) */}
+      {/* Edit Business Modal */}
       {editingBusiness && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 my-8">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl border border-slate-100">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
@@ -1542,6 +1721,22 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                   />
                 </div>
                 <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Slug *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editBizSlug}
+                    onChange={(e) => setEditBizSlug(e.target.value)}
+                    onBlur={() => {
+                      if (editBizSlug.trim()) setEditBizSlug(slugify(editBizSlug));
+                    }}
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Segmento</label>
                   <input
                     type="text"
@@ -1551,9 +1746,6 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
                   />
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Telefone / WhatsApp</label>
                   <input
@@ -1563,6 +1755,9 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">E-mail</label>
                   <input
@@ -1572,17 +1767,16 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Endereço</label>
-                <input
-                  type="text"
-                  value={editBizAddress}
-                  onChange={(e) => setEditBizAddress(e.target.value)}
-                  placeholder="Rua, Número, Cidade"
-                  className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
-                />
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Endereço</label>
+                  <input
+                    type="text"
+                    value={editBizAddress}
+                    onChange={(e) => setEditBizAddress(e.target.value)}
+                    placeholder="Rua, Número, Cidade"
+                    className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1593,9 +1787,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     onChange={(e) => setEditBizPlan(e.target.value)}
                     className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
                   >
-                    <option value="plan_starter">Starter</option>
-                    <option value="plan_pro">Pro</option>
-                    <option value="plan_enterprise">Enterprise</option>
+                    {plans.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -1697,13 +1893,91 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         </div>
       )}
 
+      {/* Modal: Alterar / Ativar Plano (1 clique para ativar & descongelar) */}
+      {planChangeBiz && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Alterar / Ativar Plano</h3>
+                <p className="text-xs text-slate-500 mt-0.5">{planChangeBiz.name}</p>
+              </div>
+              <button
+                type="button"
+                disabled={savingPlanChange}
+                onClick={() => setPlanChangeBiz(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              {plans.map((p) => {
+                const isCurrent = planChangeBiz.planId === p.id;
+                const isTrial = p.id === 'trial_7d' || p.billingType === 'gratis_7d';
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    disabled={savingPlanChange}
+                    onClick={() => handleActivatePlanForBiz(planChangeBiz, p)}
+                    className={`w-full text-left p-3.5 rounded-xl border transition flex items-center justify-between gap-3 cursor-pointer disabled:opacity-50 ${
+                      isCurrent
+                        ? 'border-slate-900 bg-slate-50'
+                        : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
+                        <span>{p.name}</span>
+                        {isCurrent && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-900 text-white">
+                            Atual
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {formatPlanBillingLabel(p.billingType)}
+                        {p.durationDays ? ` · ${p.durationDays} dias` : ''}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <div className="text-sm font-bold text-slate-900">
+                        {isTrial ? 'Grátis' : `${Number(p.priceEur || 0).toFixed(0)}€`}
+                      </div>
+                      {!isTrial && p.priceBrl > 0 && (
+                        <div className="text-[10px] text-slate-400">
+                          R$ {Number(p.priceBrl).toFixed(0)}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={savingPlanChange}
+                onClick={() => setPlanChangeBiz(null)}
+                className="py-2 px-4 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* QR Code Modal for Selected Business */}
       {qrModalBiz && (
         <QrCodeModal
           business={qrModalBiz}
           onClose={() => setQrModalBiz(null)}
           onOpenReviewPreview={() => {
-            window.open(getMerchantReviewUrl(qrModalBiz), '_blank');
+            onImpersonateBusiness(qrModalBiz);
             setQrModalBiz(null);
           }}
         />

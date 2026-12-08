@@ -12,6 +12,7 @@ import { MerchantCRM } from './components/merchant/MerchantCRM';
 import { MerchantRecovery } from './components/merchant/MerchantRecovery';
 import { MerchantReviews } from './components/merchant/MerchantReviews';
 import { MerchantSettings } from './components/merchant/MerchantSettings';
+import { TrialFrozenScreen, TrialPlansModal } from './components/merchant/TrialFrozenScreen';
 import { SuperAdminDashboard } from './components/admin/SuperAdminDashboard';
 import {
   Review,
@@ -31,7 +32,9 @@ import {
   subscribeInteractions,
   getPlans,
   getPlatformSettings,
-  getBusinessByCustomDomain
+  getBusinessByCustomDomain,
+  getBusinessSubscriptionState,
+  getFreshBusinessById
 } from './lib/dbService';
 import {
   extractReviewSlug,
@@ -42,7 +45,7 @@ import {
 } from './lib/urlHelper';
 import { findFastNfcPlate } from './lib/nfcService';
 import { restoreDefaultDocumentMeta, applyBusinessDocumentMeta } from './lib/documentMeta';
-import { ArrowLeft, ShieldAlert, Store, Plus, Globe } from 'lucide-react';
+import { ShieldAlert, Store, Plus, Globe, Clock } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
@@ -55,14 +58,14 @@ function MainAppContent() {
     setSelectedBusiness,
     updateBusinessInState,
     businesses,
-    currentRole,
-    setCurrentRole,
     isSuperAdmin,
+    signOut,
     loading: authLoading
   } = useAuth();
 
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [showQrModal, setShowQrModal] = useState(false);
+  const [showTrialPlansModal, setShowTrialPlansModal] = useState(false);
   const [nfcPlateIdFromUrl, setNfcPlateIdFromUrl] = useState<string | null>(() => extractNfcPlateId());
   const [reviewSlugFromUrl, setReviewSlugFromUrl] = useState<string | null>(() => extractReviewSlug());
   const [isCustomerViewMode, setIsCustomerViewMode] = useState<boolean>(() => Boolean(extractReviewSlug()));
@@ -182,10 +185,16 @@ function MainAppContent() {
     }
     loadPlansAndSettings();
 
+    const handleLiveSync = () => {
+      loadPlansAndSettings();
+    };
+    window.addEventListener('reputaflow_live_sync', handleLiveSync);
+
     return () => {
       unAllReviews();
       unAllCustomers();
       unAllCases();
+      window.removeEventListener('reputaflow_live_sync', handleLiveSync);
     };
   }, []);
 
@@ -261,6 +270,38 @@ function MainAppContent() {
     return <LoginPage />;
   }
 
+  // Regra de congelamento automático para comerciantes (Super Admin nunca fica bloqueado)
+  const merchantSubState =
+    !isSuperAdmin && selectedBusiness
+      ? getBusinessSubscriptionState(selectedBusiness)
+      : null;
+
+  const handleRefreshMerchantSubscription = async () => {
+    if (!selectedBusiness) return;
+    try {
+      const fresh = await getFreshBusinessById(selectedBusiness.id);
+      if (fresh) {
+        updateBusinessInState(fresh);
+      }
+      const latestPlans = await getPlans();
+      setPlans(latestPlans);
+    } catch (err) {
+      console.warn('[Refresh subscription notice]:', err);
+    }
+  };
+
+  if (!isSuperAdmin && selectedBusiness && merchantSubState?.isFrozen) {
+    return (
+      <TrialFrozenScreen
+        business={selectedBusiness}
+        plans={plans}
+        isExpiredTrial={merchantSubState.isExpiredTrial}
+        onRefreshStatus={handleRefreshMerchantSubscription}
+        onSignOut={signOut}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen flex bg-[#F8FAFC] w-full max-w-full overflow-x-hidden">
       {/* Desktop Sidebar */}
@@ -276,7 +317,7 @@ function MainAppContent() {
       />
 
       {/* Main Container */}
-      <div className="flex-1 flex flex-col min-w-0 w-full max-w-full overflow-x-hidden pb-28 lg:pb-8">
+      <div className="flex-1 flex flex-col min-w-0 w-full max-w-full overflow-x-hidden pb-24 lg:pb-8">
         {/* Top Header */}
         <Header
           activeTab={activeTab}
@@ -284,11 +325,7 @@ function MainAppContent() {
             if (tab === 'super_admin' && isSuperAdmin) {
               setActiveTab('super_admin');
             } else {
-              if (activeTab === 'super_admin') {
-                setActiveTab(tab);
-              } else {
-                setActiveTab(tab);
-              }
+              setActiveTab(tab);
             }
           }}
           pendingCasesCount={pendingCasesCount}
@@ -299,30 +336,55 @@ function MainAppContent() {
           }}
         />
 
+        {/* Slim Non-Sticky Trial Bar (ONLY for active 7-day trial merchants) */}
+        {!isSuperAdmin && selectedBusiness && merchantSubState?.state === 'trial' && (
+          <div className="bg-amber-50 border-b border-amber-200/80 px-4 sm:px-6 py-2 flex items-center justify-between gap-3 text-xs text-amber-900">
+            <div className="flex items-center gap-2 min-w-0">
+              <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" strokeWidth={1.75} />
+              <span className="truncate font-medium tabular-nums">
+                Teste grátis:{' '}
+                <strong>
+                  {merchantSubState.daysRemaining === 1
+                    ? 'resta 1 dia'
+                    : `restam ${merchantSubState.daysRemaining} dias`}
+                </strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowTrialPlansModal(true)}
+              className="text-amber-950 font-semibold underline underline-offset-2 hover:text-amber-800 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Ver planos
+            </button>
+          </div>
+        )}
+
         {/* Impersonation Banner ONLY visible if Super Admin is inspecting a merchant */}
         {isSuperAdmin && activeTab !== 'super_admin' && selectedBusiness && (
-          <div className="bg-[#4285F4]/10 border-b border-[#4285F4]/20 px-4 sm:px-6 py-2 flex items-center justify-between text-xs text-[#174EA6]">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-[#34A853] animate-pulse"></span>
-              <span>
+          <div className="bg-[#4285F4]/10 border-b border-[#4285F4]/20 px-4 sm:px-6 py-2 flex items-center justify-between gap-3 text-xs text-[#174EA6]">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-[#34A853] shrink-0"></span>
+              <span className="truncate">
                 Espaço: <strong>{selectedBusiness.name}</strong>
               </span>
-              <span className="text-gray-400">•</span>
-              <span className="text-gray-600">Ambiente de teste do estabelecimento</span>
+              <span className="hidden sm:inline text-gray-400">·</span>
+              <span className="hidden sm:inline text-gray-600">Ambiente de gestão do estabelecimento</span>
             </div>
 
             <button
+              type="button"
               onClick={() => setActiveTab('super_admin')}
-              className="text-[#1A73E8] hover:text-[#174EA6] font-bold flex items-center gap-1 hover:underline cursor-pointer"
+              className="text-[#1A73E8] hover:text-[#174EA6] font-bold flex items-center gap-1 hover:underline cursor-pointer whitespace-nowrap shrink-0"
             >
-              <ShieldAlert className="w-3.5 h-3.5" />
-              <span>Painel Super Admin</span>
+              <ShieldAlert className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span>Super Admin</span>
             </button>
           </div>
         )}
 
         {/* Main Content Area */}
-        <main className="p-4 sm:p-6 max-w-7xl w-full mx-auto flex-1 overflow-x-hidden">
+        <main className="px-4 py-4 sm:p-6 max-w-7xl w-full mx-auto flex-1 overflow-x-hidden">
           {activeTab === 'dashboard' && (
             selectedBusiness ? (
               <MerchantDashboard
@@ -401,13 +463,15 @@ function MainAppContent() {
               allRecoveryCases={allRecoveryCases}
               plans={plans}
               settings={settings}
+              onPlansUpdated={setPlans}
+              onSettingsUpdated={setSettings}
               onImpersonateBusiness={handleImpersonateBusiness}
             />
           )}
         </main>
       </div>
 
-      {/* Fixed Mobile Bottom Navigation (Section 9) */}
+      {/* Fixed Mobile Bottom Navigation */}
       <BottomNav
         activeTab={activeTab}
         onSelectTab={(tab) => setActiveTab(tab)}
@@ -423,6 +487,16 @@ function MainAppContent() {
             setShowQrModal(false);
             setIsCustomerViewMode(true);
           }}
+        />
+      )}
+
+      {/* Modal de Planos durante o período de teste grátis */}
+      {showTrialPlansModal && selectedBusiness && merchantSubState?.state === 'trial' && (
+        <TrialPlansModal
+          business={selectedBusiness}
+          plans={plans}
+          daysRemaining={merchantSubState.daysRemaining}
+          onClose={() => setShowTrialPlansModal(false)}
         />
       )}
     </div>

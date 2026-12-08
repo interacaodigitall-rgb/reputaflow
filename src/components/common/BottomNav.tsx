@@ -48,12 +48,11 @@ export const BottomNav: React.FC<BottomNavProps> = ({
             >
               <div className="relative flex items-center justify-center">
                 <Icon
-                  className={`w-5 h-5 transition-transform duration-200 ${
-                    isActive ? 'scale-110 stroke-[2.5]' : 'scale-100'
-                  }`}
+                  className="w-5 h-5 transition-transform duration-150"
+                  strokeWidth={isActive ? 2.25 : 1.75}
                 />
                 {item.badge && (
-                  <span className="absolute -top-1.5 -right-2.5 px-1.5 py-0.2 rounded-full text-[9px] font-black bg-[#EA4335] text-white min-w-[16px] text-center shadow-xs animate-pulse">
+                  <span className="absolute -top-1.5 -right-2.5 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-rose-600 text-white min-w-[16px] text-center tabular-nums">
                     {item.badge}
                   </span>
                 )}

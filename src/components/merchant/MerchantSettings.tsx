@@ -29,9 +29,11 @@ import {
   AlertCircle,
   Ticket,
   Image as ImageIcon,
-  Eye
+  Eye,
+  LayoutGrid,
+  Smartphone
 } from 'lucide-react';
-import { Business } from '../../types';
+import { Business, CouponBannerType, CouponTemplate } from '../../types';
 import { NfcPlate } from '../../types/nfc';
 import { updateBusiness, uploadImage } from '../../lib/dbService';
 import { supabase, uploadBusinessLogo, uploadToSupabaseStorage } from '../../lib/supabase';
@@ -47,6 +49,8 @@ import {
 import { getNfcPlates } from '../../lib/nfcService';
 import { BusinessLogo } from '../common/BusinessLogo';
 import { RecoveryCouponCard, DEFAULT_RECOVERY_COUPON } from '../common/RecoveryCouponCard';
+import { CouponTemplateGalleryModal } from './CouponTemplateGalleryModal';
+import { PWAInstallButton } from '../common/PWAInstallButton';
 
 interface MerchantSettingsProps {
   business: Business;
@@ -92,9 +96,12 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
   const [recoveryBannerUrl, setRecoveryBannerUrl] = useState<string>(
     business.recoveryBannerUrl ?? ''
   );
-  const [recoveryBannerType, setRecoveryBannerType] = useState<'thin' | 'wide'>(
-    business.recoveryBannerType === 'thin' ? 'thin' : 'wide'
+  const [recoveryBannerType, setRecoveryBannerType] = useState<CouponBannerType>(
+    business.recoveryBannerType === 'thin' || business.recoveryBannerType === 'vertical'
+      ? business.recoveryBannerType
+      : 'wide'
   );
+  const [showTemplateGallery, setShowTemplateGallery] = useState(false);
 
   // Sincroniza os campos do formulário APENAS quando mudar o business.id (nunca em cada re-render/poll)
   const syncedBusinessIdRef = React.useRef<string>(business.id);
@@ -122,7 +129,11 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
       );
       setRecoveryCouponRules(business.recoveryCouponRules ?? DEFAULT_RECOVERY_COUPON.rules);
       setRecoveryBannerUrl(business.recoveryBannerUrl ?? '');
-      setRecoveryBannerType(business.recoveryBannerType === 'thin' ? 'thin' : 'wide');
+      setRecoveryBannerType(
+        business.recoveryBannerType === 'thin' || business.recoveryBannerType === 'vertical'
+          ? business.recoveryBannerType
+          : 'wide'
+      );
       setSaveError(null);
       setSavedSuccess(false);
     }
@@ -153,7 +164,11 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
         setRecoveryBannerUrl(business.recoveryBannerUrl || '');
       }
       if (business.recoveryBannerType) {
-        setRecoveryBannerType(business.recoveryBannerType === 'thin' ? 'thin' : 'wide');
+        setRecoveryBannerType(
+          business.recoveryBannerType === 'thin' || business.recoveryBannerType === 'vertical'
+            ? business.recoveryBannerType
+            : 'wide'
+        );
       }
     }
   }, [
@@ -419,6 +434,42 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
       setCampaignFeedback({
         type: 'error',
         message: err?.message || 'Erro ao remover imagem.'
+      });
+    }
+  };
+
+  const handleSelectTemplateFromGallery = async (template: CouponTemplate) => {
+    setShowTemplateGallery(false);
+    campaignDirtyRef.current = true;
+    setRecoveryBannerUrl(template.imageUrl);
+    setRecoveryBannerType(template.bannerType);
+    setCampaignFeedback(null);
+
+    try {
+      const payload: Partial<Business> = {
+        recoveryBannerUrl: template.imageUrl,
+        recoveryBannerType: template.bannerType
+      };
+      await updateBusiness(business.id, payload);
+      campaignDirtyRef.current = false;
+      if (onBusinessUpdated) {
+        onBusinessUpdated({
+          ...business,
+          ...payload,
+          updatedAt: new Date().toISOString()
+        });
+      }
+      setCampaignFeedback({
+        type: 'success',
+        message: `Modelo "${template.title}" aplicado à campanha de recuperação.`
+      });
+      setToastMessage(`Modelo "${template.title}" aplicado com sucesso!`);
+      setTimeout(() => setToastMessage(null), 4000);
+      setTimeout(() => setCampaignFeedback(null), 4000);
+    } catch (err: any) {
+      setCampaignFeedback({
+        type: 'error',
+        message: err?.message || 'Erro ao aplicar modelo selecionado.'
       });
     }
   };
@@ -1320,6 +1371,22 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
               </button>
             </div>
           </div>
+
+          {/* App do Painel (PWA) */}
+          <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs space-y-3">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                <Smartphone className="w-4 h-4" strokeWidth={1.75} />
+              </div>
+              <div className="space-y-0.5">
+                <h2 className="text-sm font-bold text-slate-900">App do Painel</h2>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Instale o painel de gestão diretamente no ecrã principal do seu telemóvel ou computador.
+                </p>
+              </div>
+            </div>
+            <PWAInstallButton variant="settings" />
+          </div>
         </div>
       </div>
 
@@ -1515,7 +1582,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
               </p>
 
               {/* Format Selector */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -1524,15 +1591,15 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                   }}
                   className={`p-3 rounded-xl border text-left transition cursor-pointer ${
                     recoveryBannerType === 'thin'
-                      ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500/30'
+                      ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900/15'
                       : 'border-slate-200 bg-white hover:bg-slate-50'
                   }`}
                 >
                   <div className="text-xs font-bold text-slate-900">
-                    Banner Fino (1200 × 300 px)
+                    Banner Fino
                   </div>
                   <div className="text-[10px] text-slate-500 mt-0.5">
-                    Faixa horizontal elegante exibida no topo do ecrã de confirmação
+                    1200 × 300 px horizontal no topo
                   </div>
                 </button>
 
@@ -1544,26 +1611,55 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                   }}
                   className={`p-3 rounded-xl border text-left transition cursor-pointer ${
                     recoveryBannerType === 'wide'
-                      ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500/30'
+                      ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900/15'
                       : 'border-slate-200 bg-white hover:bg-slate-50'
                   }`}
                 >
                   <div className="text-xs font-bold text-slate-900">
-                    Banner Largo / Cartão (1200 × 675 px ou Vertical)
+                    Banner Largo
                   </div>
                   <div className="text-[10px] text-slate-500 mt-0.5">
-                    Arte principal em destaque com código e validade abaixo
+                    1200 × 675 px arte em destaque
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    campaignDirtyRef.current = true;
+                    setRecoveryBannerType('vertical');
+                  }}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                    recoveryBannerType === 'vertical'
+                      ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900/15'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="text-xs font-bold text-slate-900">
+                    Cupão Vertical
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    Formato cartão vertical (9:16 / 4:5)
                   </div>
                 </button>
               </div>
 
-              {/* Upload Button + Optional URL */}
-              <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
+              {/* Gallery Picker + Upload Button + Optional URL */}
+              <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 items-stretch sm:items-center">
+                <button
+                  type="button"
+                  onClick={() => setShowTemplateGallery(true)}
+                  className="py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 shrink-0 cursor-pointer min-h-[40px]"
+                >
+                  <LayoutGrid className="w-4 h-4" strokeWidth={1.75} />
+                  <span>Escolher da Galeria de Modelos</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => bannerFileInputRef.current?.click()}
                   disabled={uploadingBanner}
-                  className="py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                  className="py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer min-h-[40px]"
                 >
                   {uploadingBanner ? (
                     <>
@@ -1572,7 +1668,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                     </>
                   ) : (
                     <>
-                      <Upload className="w-4 h-4" />
+                      <Upload className="w-4 h-4" strokeWidth={1.75} />
                       <span>Carregar Imagem / Banner</span>
                     </>
                   )}
@@ -1593,7 +1689,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                     setRecoveryBannerUrl(e.target.value);
                   }}
                   placeholder="Ou cole o link direto da imagem https://..."
-                  className="flex-1 text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
+                  className="flex-1 min-w-[200px] text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
                 />
               </div>
             </div>
@@ -1662,6 +1758,16 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Galeria de Modelos de Cupões */}
+      {showTemplateGallery && (
+        <CouponTemplateGalleryModal
+          business={business}
+          currentBannerUrl={recoveryBannerUrl}
+          onSelectTemplate={handleSelectTemplateFromGallery}
+          onClose={() => setShowTemplateGallery(false)}
+        />
+      )}
     </div>
   );
 };

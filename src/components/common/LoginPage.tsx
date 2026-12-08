@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { restoreDefaultDocumentMeta } from '../../lib/documentMeta';
+import { PWAInstallButton } from './PWAInstallButton';
 
 const GROWTH_BARS = [
   { month: 'Out', height: 34 },
@@ -233,6 +234,10 @@ export const LoginPage: React.FC = () => {
               </svg>
               <span>Entrar com conta Google</span>
             </button>
+
+            <div className="mt-3">
+              <PWAInstallButton variant="login" />
+            </div>
           </div>
 
           {/* Rodapé Limpo */}

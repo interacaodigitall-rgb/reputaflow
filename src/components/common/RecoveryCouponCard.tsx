@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Copy, Check, Calendar, MessageCircle, Camera } from 'lucide-react';
-import { Business } from '../../types';
+import { Business, CouponBannerType } from '../../types';
 import { BusinessLogo } from './BusinessLogo';
 
 export const DEFAULT_RECOVERY_COUPON = {
@@ -9,7 +9,7 @@ export const DEFAULT_RECOVERY_COUPON = {
   code: 'VOLTE15',
   validityDays: 30,
   rules: 'Uso único. Apresente este cupão no atendimento ou no WhatsApp.',
-  bannerType: 'wide' as 'thin' | 'wide'
+  bannerType: 'wide' as CouponBannerType
 };
 
 export interface RecoveryCouponConfig {
@@ -19,7 +19,7 @@ export interface RecoveryCouponConfig {
   validityDays?: number;
   rules?: string;
   bannerUrl?: string;
-  bannerType?: 'thin' | 'wide';
+  bannerType?: CouponBannerType;
 }
 
 interface RecoveryCouponCardProps {
@@ -80,7 +80,10 @@ export const RecoveryCouponCard: React.FC<RecoveryCouponCardProps> = ({
       : DEFAULT_RECOVERY_COUPON.validityDays;
   const rules = (config?.rules || '').trim() || DEFAULT_RECOVERY_COUPON.rules;
   const bannerUrl = (config?.bannerUrl || '').trim();
-  const bannerType: 'thin' | 'wide' = config?.bannerType === 'thin' ? 'thin' : 'wide';
+  const bannerType: CouponBannerType =
+    config?.bannerType === 'thin' || config?.bannerType === 'vertical'
+      ? config.bannerType
+      : 'wide';
 
   const expiryDate = formatExpiryDatePt(validityDays);
   const displayCustomer = (customerName || '').trim() || 'Cliente Especial';
@@ -105,9 +108,9 @@ export const RecoveryCouponCard: React.FC<RecoveryCouponCardProps> = ({
   };
 
   return (
-    <div className={`w-full mx-auto space-y-3.5 ${bannerUrl ? 'max-w-[380px]' : 'max-w-[340px]'}`}>
+    <div className={`w-full mx-auto space-y-3.5 ${bannerUrl && bannerType !== 'vertical' ? 'max-w-[380px]' : 'max-w-[340px]'}`}>
       {bannerUrl ? (
-        /* Custom Banner Mode (Thin or Wide/Card) */
+        /* Custom Banner Mode (Thin, Wide, or Vertical) */
         <div className="space-y-3">
           {!hideBannerImage && (
             <div className="w-full rounded-2xl shadow-lg shadow-slate-900/10 overflow-hidden border border-slate-200/80 bg-white">
@@ -117,6 +120,8 @@ export const RecoveryCouponCard: React.FC<RecoveryCouponCardProps> = ({
                 className={`w-full block ${
                   bannerType === 'thin'
                     ? 'h-auto max-h-[160px] object-contain bg-slate-50'
+                    : bannerType === 'vertical'
+                    ? 'h-auto max-h-[540px] object-contain bg-slate-50'
                     : 'h-auto max-h-[440px] object-contain bg-slate-50'
                 }`}
               />
