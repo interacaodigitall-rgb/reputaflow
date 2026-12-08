@@ -40,7 +40,6 @@ import {
   extractReviewSlug,
   extractNfcPlateId,
   extractSlugFromUrl,
-  getPublicReviewUrl,
   getCustomDomainHostname
 } from './lib/urlHelper';
 import { findFastNfcPlate } from './lib/nfcService';
@@ -226,7 +225,11 @@ function MainAppContent() {
           setReviewSlugFromUrl(slug);
           setIsCustomerViewMode(true);
           if (window.history.replaceState) {
-            window.history.replaceState(null, '', getPublicReviewUrl(slug));
+            try {
+              window.history.replaceState(null, '', `/?b=${encodeURIComponent(slug)}`);
+            } catch {
+              // ignore history API restriction
+            }
           }
         }}
       />
@@ -620,7 +623,11 @@ export default function App() {
           setNfcId(null);
           setReviewSlug(fastSlug);
           if (window.history.replaceState) {
-            window.history.replaceState(null, '', getPublicReviewUrl(fastSlug));
+            try {
+              window.history.replaceState(null, '', `/?b=${encodeURIComponent(fastSlug)}`);
+            } catch {
+              // ignore history API restriction
+            }
           }
           return;
         }
@@ -656,7 +663,11 @@ export default function App() {
           setNfcId(null);
           setReviewSlug(slug);
           if (window.history.replaceState) {
-            window.history.replaceState(null, '', getPublicReviewUrl(slug));
+            try {
+              window.history.replaceState(null, '', `/?b=${encodeURIComponent(slug)}`);
+            } catch {
+              // ignore history API restriction
+            }
           }
         }}
       />

@@ -15,10 +15,13 @@ export function normalizeCustomDomain(raw?: string | null): string {
     .trim();
 }
 
+export const DEFAULT_PLATFORM_ORIGIN = 'https://avalie.glowfh.com';
+
 export function isDefaultPlatformDomain(hostnameRaw?: string | null): boolean {
   const host = normalizeCustomDomain(hostnameRaw);
   if (!host) return true;
   if (
+    host === 'avalie.glowfh.com' ||
     host === 'google-avalia.vercel.app' ||
     host === 'glowfyreput.vercel.app' ||
     host === 'localhost' ||
@@ -52,19 +55,16 @@ export function getPublicReviewUrl(slugOrId: string, customDomain?: string | nul
     return `https://${cleanDomain}`;
   }
 
-  if (!slugOrId) return typeof window !== 'undefined' ? window.location.origin : '';
+  const clean = (slugOrId || '').trim();
+  if (!clean) return DEFAULT_PLATFORM_ORIGIN;
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://google-avalia.vercel.app';
-  const cleanOrigin = origin ? origin.replace(/\/+$/, '') : 'https://google-avalia.vercel.app';
-  const clean = slugOrId.trim();
-
-  return `${cleanOrigin}/?b=${encodeURIComponent(clean)}`;
+  return `${DEFAULT_PLATFORM_ORIGIN}/?b=${encodeURIComponent(clean)}`;
 }
 
 export function getMerchantReviewUrl(
   business?: { slug?: string; id?: string; customDomain?: string | null; custom_domain?: string | null } | null
 ): string {
-  if (!business) return typeof window !== 'undefined' ? window.location.origin : '';
+  if (!business) return DEFAULT_PLATFORM_ORIGIN;
   const cleanDomain = normalizeCustomDomain(business.customDomain || business.custom_domain);
   if (cleanDomain) {
     return `https://${cleanDomain}`;
@@ -74,14 +74,7 @@ export function getMerchantReviewUrl(
 
 export function getNfcRedirectUrl(plateId: string): string {
   const cleanId = (plateId || '').trim();
-  let origin = '';
-  
-  if (typeof window !== 'undefined' && window.location) {
-    origin = window.location.origin || `${window.location.protocol}//${window.location.host}`;
-  }
-  
-  const cleanOrigin = origin ? origin.replace(/\/+$/, '') : '';
-  return `${cleanOrigin}/qr/${encodeURIComponent(cleanId)}`;
+  return `${DEFAULT_PLATFORM_ORIGIN}/qr/${encodeURIComponent(cleanId)}`;
 }
 
 export function extractReviewSlug(): string | null {

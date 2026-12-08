@@ -17,7 +17,7 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const hasCustomDomain = Boolean(business?.customDomain);
-  const [useQrRoute, setUseQrRoute] = useState(!hasCustomDomain);
+  const [useQrRoute, setUseQrRoute] = useState(false);
 
   if (!business) return null;
 
