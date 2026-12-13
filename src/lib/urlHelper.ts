@@ -77,6 +77,153 @@ export function getNfcRedirectUrl(plateId: string): string {
   return `${DEFAULT_PLATFORM_ORIGIN}/qr/${encodeURIComponent(cleanId)}`;
 }
 
+export interface RedirectUrlValidationResult {
+  valid: boolean;
+  normalized: string;
+  error?: string;
+}
+
+/**
+ * Validates and normalizes an optional custom redirect URL (`custom_redirect_url`).
+ * Only permits http:// or https:// URLs; strictly rejects javascript:, data:, vbscript:, etc.
+ */
+export function normalizeRedirectUrl(raw?: string | null): RedirectUrlValidationResult {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    return { valid: true, normalized: '' };
+  }
+
+  // Strictly block unsafe URI schemes
+  if (/^(?:javascript|data|vbscript|file|blob):/i.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'URL inválido. Utilize apenas endereços começados por https:// ou http://.'
+    };
+  }
+
+  let candidate = trimmed;
+  if (!/^https?:\/\//i.test(candidate)) {
+    // Allow users pasting bare hostnames/paths like "avalie.misternavalha.com"
+    if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#].*)?$/i.test(candidate)) {
+      candidate = `https://${candidate}`;
+    } else {
+      return {
+        valid: false,
+        normalized: '',
+        error: 'URL inválido. Insira um link completo começado por https:// ou http://.'
+      };
+    }
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return {
+        valid: false,
+        normalized: '',
+        error: 'Apenas links https:// ou http:// são permitidos.'
+      };
+    }
+    if (!parsed.hostname || (!parsed.hostname.includes('.') && parsed.hostname !== 'localhost')) {
+      return {
+        valid: false,
+        normalized: '',
+        error: 'Domínio de destino inválido. Exemplo: https://avalie.misternavalha.com'
+      };
+    }
+
+    // Keep pathname/search/hash intact; strip trailing slash only on bare origin root
+    let normalized = parsed.toString();
+    if (parsed.pathname === '/' && !parsed.search && !parsed.hash) {
+      normalized = normalized.replace(/\/+$/, '');
+    }
+
+    return { valid: true, normalized };
+  } catch {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'URL inválido. Exemplo: https://avalie.misternavalha.com'
+    };
+  }
+}
+
+/**
+ * Compares a target URL against the current window URL to guarantee anti-loop protection.
+ */
+export function isSameDestinationUrl(targetUrl: string, currentHref: string): boolean {
+  if (!targetUrl || !currentHref) return false;
+  try {
+    const t = new URL(targetUrl);
+    const c = new URL(currentHref);
+    const tHost = t.hostname.toLowerCase().replace(/^www\./, '');
+    const cHost = c.hostname.toLowerCase().replace(/^www\./, '');
+    const tPath = (t.pathname || '/').replace(/\/+$/, '') || '/';
+    const cPath = (c.pathname || '/').replace(/\/+$/, '') || '/';
+    return tHost === cHost && t.port === c.port && tPath === cPath && t.search === c.search;
+  } catch {
+    return targetUrl.trim().replace(/\/+$/, '') === currentHref.trim().replace(/\/+$/, '');
+  }
+}
+
+export interface DynamicQrDestination {
+  targetUrl: string;
+  displayLabel: string;
+  mode: 'custom_redirect' | 'custom_domain' | 'default';
+}
+
+/**
+ * Resolves the active destination for a fixed dynamic QR Code (`/qr/[code]`)
+ * following the exact priority:
+ * 1. custom_redirect_url
+ * 2. custom_domain
+ * 3. Default official review page on avalie.glowfh.com
+ */
+export function resolveDynamicQrDestination(
+  business?: {
+    slug?: string;
+    id?: string;
+    customDomain?: string | null;
+    custom_domain?: string | null;
+    customRedirectUrl?: string | null;
+    custom_redirect_url?: string | null;
+  } | null,
+  plateCode?: string | null
+): DynamicQrDestination {
+  const redirRaw = business?.customRedirectUrl || business?.custom_redirect_url || '';
+  const redirCheck = normalizeRedirectUrl(redirRaw);
+  if (redirCheck.valid && redirCheck.normalized) {
+    const cleanLabel = redirCheck.normalized.replace(/^https?:\/\//i, '');
+    return {
+      targetUrl: redirCheck.normalized,
+      displayLabel: cleanLabel,
+      mode: 'custom_redirect'
+    };
+  }
+
+  const cleanDomain = normalizeCustomDomain(business?.customDomain || business?.custom_domain);
+  if (cleanDomain) {
+    return {
+      targetUrl: `https://${cleanDomain}`,
+      displayLabel: cleanDomain,
+      mode: 'custom_domain'
+    };
+  }
+
+  const slug = (business?.slug || '').trim();
+  const code = (plateCode || slug || business?.id || '').trim();
+  const defaultUrl = slug
+    ? `${DEFAULT_PLATFORM_ORIGIN}/?b=${encodeURIComponent(slug)}`
+    : `${DEFAULT_PLATFORM_ORIGIN}/qr/${encodeURIComponent(code)}`;
+
+  return {
+    targetUrl: defaultUrl,
+    displayLabel: defaultUrl.replace(/^https?:\/\//i, ''),
+    mode: 'default'
+  };
+}
+
 export function extractReviewSlug(): string | null {
   if (typeof window === 'undefined') return null;
 

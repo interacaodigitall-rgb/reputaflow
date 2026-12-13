@@ -39,10 +39,8 @@ import {
 import {
   extractReviewSlug,
   extractNfcPlateId,
-  extractSlugFromUrl,
   getCustomDomainHostname
 } from './lib/urlHelper';
-import { findFastNfcPlate } from './lib/nfcService';
 import { restoreDefaultDocumentMeta, applyBusinessDocumentMeta } from './lib/documentMeta';
 import { ShieldAlert, Store, Plus, Globe, Clock } from 'lucide-react';
 
@@ -217,23 +215,7 @@ function MainAppContent() {
 
   // If in NFC plate redirect route (e.g. /qr/001 or ?nfc=001)
   if (nfcPlateIdFromUrl) {
-    return (
-      <NfcRedirectPage
-        plateId={nfcPlateIdFromUrl}
-        onPlateResolved={(slug) => {
-          setNfcPlateIdFromUrl(null);
-          setReviewSlugFromUrl(slug);
-          setIsCustomerViewMode(true);
-          if (window.history.replaceState) {
-            try {
-              window.history.replaceState(null, '', `/?b=${encodeURIComponent(slug)}`);
-            } catch {
-              // ignore history API restriction
-            }
-          }
-        }}
-      />
-    );
+    return <NfcRedirectPage plateId={nfcPlateIdFromUrl} />;
   }
 
   // If in public review view (e.g., client scanned QR code or user clicked preview)
@@ -587,29 +569,11 @@ function CustomDomainReviewView({ hostname }: { hostname: string }) {
 export default function App() {
   const [customDomainHost] = useState<string | null>(() => getCustomDomainHostname());
 
-  const [nfcId, setNfcId] = useState<string | null>(() => {
-    const rawNfc = extractNfcPlateId();
-    if (rawNfc) {
-      const fast = findFastNfcPlate(rawNfc);
-      const fastSlug = fast?.merchant_slug || extractSlugFromUrl(fast?.redirect_url);
-      if (fast && fast.status === 'active' && fastSlug) {
-        return null;
-      }
-    }
-    return rawNfc;
-  });
+  const [nfcId, setNfcId] = useState<string | null>(() => extractNfcPlateId());
 
-  const [reviewSlug, setReviewSlug] = useState<string | null>(() => {
-    const rawNfc = extractNfcPlateId();
-    if (rawNfc) {
-      const fast = findFastNfcPlate(rawNfc);
-      const fastSlug = fast?.merchant_slug || extractSlugFromUrl(fast?.redirect_url);
-      if (fast && fast.status === 'active' && fastSlug) {
-        return fastSlug;
-      }
-    }
-    return extractReviewSlug();
-  });
+  const [reviewSlug, setReviewSlug] = useState<string | null>(() =>
+    extractNfcPlateId() ? null : extractReviewSlug()
+  );
 
   useEffect(() => {
     if (customDomainHost) return;
@@ -617,23 +581,11 @@ export default function App() {
     const handleUrl = () => {
       const nid = extractNfcPlateId();
       if (nid) {
-        const fast = findFastNfcPlate(nid);
-        const fastSlug = fast?.merchant_slug || extractSlugFromUrl(fast?.redirect_url);
-        if (fast && fast.status === 'active' && fastSlug) {
-          setNfcId(null);
-          setReviewSlug(fastSlug);
-          if (window.history.replaceState) {
-            try {
-              window.history.replaceState(null, '', `/?b=${encodeURIComponent(fastSlug)}`);
-            } catch {
-              // ignore history API restriction
-            }
-          }
-          return;
-        }
         setNfcId(nid);
+        setReviewSlug(null);
         return;
       }
+      setNfcId(null);
       const rslug = extractReviewSlug();
       if (rslug) {
         setReviewSlug(rslug);
@@ -654,24 +606,9 @@ export default function App() {
     return <CustomDomainReviewView hostname={customDomainHost} />;
   }
 
-  // 100% Public & Anonymous NFC QR Redirect (No Auth Required)
+  // 100% Dynamic & Immutable QR/NFC Route (/qr/[code]): always resolves fresh priority from Supabase
   if (nfcId) {
-    return (
-      <NfcRedirectPage
-        plateId={nfcId}
-        onPlateResolved={(slug) => {
-          setNfcId(null);
-          setReviewSlug(slug);
-          if (window.history.replaceState) {
-            try {
-              window.history.replaceState(null, '', `/?b=${encodeURIComponent(slug)}`);
-            } catch {
-              // ignore history API restriction
-            }
-          }
-        }}
-      />
-    );
+    return <NfcRedirectPage plateId={nfcId} />;
   }
 
   // 100% Public & Anonymous Customer Review Page (No Auth Required)

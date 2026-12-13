@@ -93,9 +93,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'm
         <button
           type="button"
           onClick={handleInstallClick}
-          className="w-full h-11 px-4 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium rounded-xl text-xs border border-slate-200 transition flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full h-11 px-4 bg-white/[0.04] hover:bg-white/[0.08] active:bg-white/[0.1] text-slate-300 hover:text-white font-medium rounded-xl text-xs border border-white/10 transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer backdrop-blur-md"
         >
-          <Download className="w-4 h-4 text-slate-500 shrink-0" strokeWidth={1.75} />
+          <Download className="w-4 h-4 text-amber-400/90 shrink-0" strokeWidth={1.75} />
           <span className="whitespace-nowrap">Instalar App do Painel</span>
         </button>
       );
@@ -127,55 +127,100 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'm
     );
   };
 
+  const isDarkModal = variant === 'login';
+
   return (
     <>
       {renderTrigger()}
 
       {showGuideModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div
+          className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${
+            isDarkModal ? 'bg-black/75 backdrop-blur-md' : 'bg-slate-900/60 backdrop-blur-xs'
+          }`}
+        >
+          <div
+            className={`w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-2xl p-6 shadow-2xl space-y-4 ${
+              isDarkModal
+                ? 'bg-[#11151E] border border-white/10 text-slate-200'
+                : 'bg-white border border-slate-200 text-slate-900'
+            }`}
+          >
+            <div
+              className={`flex items-center justify-between pb-3 border-b ${
+                isDarkModal ? 'border-white/10' : 'border-slate-100'
+              }`}
+            >
               <div className="flex items-center gap-2">
-                <Smartphone className="w-4 h-4 text-slate-700" strokeWidth={1.75} />
-                <h3 className="text-sm font-bold text-slate-900">Instalar App do Painel</h3>
+                <Smartphone
+                  className={`w-4 h-4 ${isDarkModal ? 'text-amber-400' : 'text-slate-700'}`}
+                  strokeWidth={1.75}
+                />
+                <h3
+                  className={`text-sm font-bold ${isDarkModal ? 'text-white' : 'text-slate-900'}`}
+                >
+                  Instalar App do Painel
+                </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowGuideModal(false)}
                 aria-label="Fechar"
-                className="p-2 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+                className={`p-2 rounded-lg transition cursor-pointer ${
+                  isDarkModal
+                    ? 'text-slate-400 hover:text-white hover:bg-white/10'
+                    : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+                }`}
               >
                 <X className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </div>
 
             {isIOS ? (
-              <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
+              <div
+                className={`space-y-3 text-xs leading-relaxed ${
+                  isDarkModal ? 'text-slate-300' : 'text-slate-600'
+                }`}
+              >
                 <p>Para instalar o painel no seu iPhone ou iPad através do Safari:</p>
                 <ol className="space-y-2.5 list-decimal list-inside">
                   <li className="flex items-start gap-2">
-                    <Share className="w-4 h-4 text-slate-700 shrink-0 mt-0.5" strokeWidth={1.75} />
+                    <Share
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        isDarkModal ? 'text-amber-400' : 'text-slate-700'
+                      }`}
+                      strokeWidth={1.75}
+                    />
                     <span>
-                      Toque no botão <strong>Partilhar</strong> na barra inferior do Safari.
+                      Toque no botão <strong className={isDarkModal ? 'text-white' : ''}>Partilhar</strong> na barra inferior do Safari.
                     </span>
                   </li>
                   <li className="flex items-start gap-2">
-                    <PlusSquare className="w-4 h-4 text-slate-700 shrink-0 mt-0.5" strokeWidth={1.75} />
+                    <PlusSquare
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        isDarkModal ? 'text-amber-400' : 'text-slate-700'
+                      }`}
+                      strokeWidth={1.75}
+                    />
                     <span>
-                      Deslize para baixo e selecione <strong>Adicionar ao ecrã principal</strong>.
+                      Deslize para baixo e selecione <strong className={isDarkModal ? 'text-white' : ''}>Adicionar ao ecrã principal</strong>.
                     </span>
                   </li>
                 </ol>
               </div>
             ) : (
-              <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
+              <div
+                className={`space-y-3 text-xs leading-relaxed ${
+                  isDarkModal ? 'text-slate-300' : 'text-slate-600'
+                }`}
+              >
                 <p>Para instalar o painel diretamente no seu dispositivo:</p>
                 <ul className="space-y-2 list-disc list-inside">
                   <li>
-                    <strong>Android (Chrome):</strong> toque no menu (<strong>⋮</strong>) no canto superior direito e selecione <strong>Instalar aplicação</strong> ou <strong>Adicionar ao ecrã principal</strong>.
+                    <strong className={isDarkModal ? 'text-white' : ''}>Android (Chrome):</strong> toque no menu (<strong className={isDarkModal ? 'text-white' : ''}>⋮</strong>) no canto superior direito e selecione <strong className={isDarkModal ? 'text-white' : ''}>Instalar aplicação</strong> ou <strong className={isDarkModal ? 'text-white' : ''}>Adicionar ao ecrã principal</strong>.
                   </li>
                   <li>
-                    <strong>Computador (Chrome / Edge):</strong> clique no ícone de instalação na barra de endereço.
+                    <strong className={isDarkModal ? 'text-white' : ''}>Computador (Chrome / Edge):</strong> clique no ícone de instalação na barra de endereço.
                   </li>
                 </ul>
               </div>
@@ -184,7 +229,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'm
             <button
               type="button"
               onClick={() => setShowGuideModal(false)}
-              className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition min-h-[42px] cursor-pointer"
+              className={`w-full py-2.5 text-xs font-semibold rounded-xl transition min-h-[42px] cursor-pointer ${
+                isDarkModal
+                  ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-white'
+                  : 'bg-slate-900 hover:bg-slate-800 text-white'
+              }`}
             >
               Fechar
             </button>

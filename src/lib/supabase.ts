@@ -129,86 +129,212 @@ export async function fileToOptimizedDataUrl(file: File, maxWidth = 1200, maxHei
   });
 }
 
-/**
- * Uploads logo to Supabase Storage
- */
-export async function uploadToSupabaseStorage(file: File, folder: string = 'logos'): Promise<string> {
-  const fileExt = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const fileName = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${fileExt}`;
-  const filePath = `${folder}/${fileName}`;
-
-  const candidateBuckets = ['uploads', 'logos', 'public', 'images'];
-  for (const bucket of candidateBuckets) {
-    try {
-      const { error } = await supabase.storage
-        .from(bucket)
-        .upload(filePath, file, {
-          contentType: file.type || `image/${fileExt}`,
-          cacheControl: '3600',
-          upsert: true
-        });
-
-      if (!error) {
-        const { data: { publicUrl } } = supabase.storage
-          .from(bucket)
-          .getPublicUrl(filePath);
-
-        if (publicUrl && publicUrl.startsWith('http')) {
-          return publicUrl;
-        }
-      }
-    } catch (e) {
-      console.warn(`[Supabase Storage] Bucket ${bucket} upload notice:`, e);
-    }
-  }
-
-  // Fallback to client-side optimized base64
-  return await fileToOptimizedDataUrl(file);
+export interface UploadImageToStorageOptions {
+  businessSlug?: string;
+  maxWidth?: number;
+  quality?: number;
 }
 
-export async function uploadBusinessLogo(file: File, businessId: string): Promise<string> {
-  if (!file) throw new Error('Nenhum ficheiro fornecido.');
-  if (!file.type.startsWith('image/')) throw new Error('O ficheiro selecionado não é uma imagem válida.');
-  if (file.size > 25 * 1024 * 1024) throw new Error('A imagem selecionada ultrapassa o limite de 25MB.');
+function sanitizeStorageSegment(raw: string, fallback: string): string {
+  const cleaned = (raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || fallback;
+}
 
-  const fileExt = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const cleanId = (businessId || 'biz').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const fileName = `${cleanId}_${Date.now()}.${fileExt}`;
-  const filePath = `logos/${fileName}`;
+function resolveDefaultMaxWidth(folder: string): number {
+  const normalized = (folder || '').toLowerCase();
+  if (
+    normalized.includes('banner') ||
+    normalized.includes('hero') ||
+    normalized.includes('cover') ||
+    normalized.includes('template') ||
+    normalized.includes('loyalty')
+  ) {
+    return 1200;
+  }
+  return 600;
+}
 
-  let finalPublicUrl: string | null = null;
+/**
+ * Compresses raster images (PNG/JPG/WEBP) client-side to WebP while preserving alpha transparency.
+ * Never upscales smaller images; SVG files are preserved verbatim.
+ */
+async function compressImageToWebpBlob(
+  file: File,
+  maxWidth: number,
+  quality = 0.82
+): Promise<{ blob: Blob; ext: string; contentType: string }> {
+  const lowerName = (file.name || '').toLowerCase();
+  if (file.type === 'image/svg+xml' || lowerName.endsWith('.svg')) {
+    return {
+      blob: file,
+      ext: 'svg',
+      contentType: 'image/svg+xml'
+    };
+  }
 
-  const candidateBuckets = ['uploads', 'logos', 'public', 'images'];
-  for (const bucket of candidateBuckets) {
-    try {
-      const { error: uploadError } = await supabase.storage
-        .from(bucket)
-        .upload(filePath, file, {
-          contentType: file.type || `image/${fileExt}`,
-          cacheControl: '3600',
-          upsert: true
-        });
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
 
-      if (!uploadError) {
-        const { data: { publicUrl } } = supabase.storage
-          .from(bucket)
-          .getPublicUrl(filePath);
-
-        if (publicUrl && publicUrl.startsWith('http')) {
-          finalPublicUrl = publicUrl;
-          break;
+    img.onload = () => {
+      try {
+        let { width, height } = img;
+        if (width > maxWidth) {
+          height = Math.max(1, Math.round((height * maxWidth) / width));
+          width = maxWidth;
         }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          const fallbackExt =
+            file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+          resolve({ blob: file, ext: fallbackExt, contentType: file.type || 'image/png' });
+          return;
+        }
+
+        // Preserve full alpha transparency (do not paint opaque background)
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        canvas.toBlob(
+          (webpBlob) => {
+            URL.revokeObjectURL(objectUrl);
+            if (webpBlob && webpBlob.size > 0 && webpBlob.type === 'image/webp') {
+              resolve({ blob: webpBlob, ext: 'webp', contentType: 'image/webp' });
+              return;
+            }
+            // Fallback to PNG to preserve transparency if browser cannot encode WebP
+            canvas.toBlob((pngBlob) => {
+              if (pngBlob && pngBlob.size > 0) {
+                resolve({ blob: pngBlob, ext: 'png', contentType: 'image/png' });
+              } else {
+                const ext = file.type === 'image/png' ? 'png' : 'jpg';
+                resolve({ blob: file, ext, contentType: file.type || 'image/png' });
+              }
+            }, 'image/png');
+          },
+          'image/webp',
+          quality
+        );
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        const fallbackExt =
+          file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+        resolve({ blob: file, ext: fallbackExt, contentType: file.type || 'image/png' });
       }
-    } catch (err) {
-      console.warn(`[uploadBusinessLogo] Supabase storage bucket '${bucket}' attempt:`, err);
-    }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      const fallbackExt =
+        file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+      resolve({ blob: file, ext: fallbackExt, contentType: file.type || 'image/png' });
+    };
+
+    img.src = objectUrl;
+  });
+}
+
+/**
+ * Central utility for uploading CRM & platform images directly to Supabase Storage public bucket 'media'.
+ * - Compresses raster images in browser to WebP (max 1200px banners, 600px logos/services/products/avatars, q=0.82, preserves transparency)
+ * - Uploads to `${slug}/${folder}/${Date.now()}.webp` with `cacheControl: '31536000'`
+ * - Returns ONLY the short public HTTPS URL (NEVER falls back to Base64)
+ */
+export async function uploadImageToStorage(
+  file: File,
+  folder: string = 'uploads',
+  options?: UploadImageToStorageOptions
+): Promise<string> {
+  if (!file) {
+    throw new Error('Nenhum ficheiro selecionado.');
   }
 
-  if (!finalPublicUrl) {
-    finalPublicUrl = await fileToOptimizedDataUrl(file);
+  const lowerName = (file.name || '').toLowerCase();
+  const isValidImage =
+    file.type.startsWith('image/') || /\.(png|webp|svg|jpe?g|gif|avif)$/i.test(lowerName);
+  if (!isValidImage) {
+    throw new Error('O ficheiro selecionado não é uma imagem válida (PNG, WEBP, JPG ou SVG).');
   }
 
-  if (businessId) {
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('A imagem selecionada ultrapassa o limite máximo de 15 MB.');
+  }
+
+  const maxWidth = options?.maxWidth ?? resolveDefaultMaxWidth(folder);
+  const quality = options?.quality ?? 0.82;
+  const slugSegment = sanitizeStorageSegment(options?.businessSlug || 'platform', 'platform');
+  const folderSegment = folder
+    .split('/')
+    .map((part) => sanitizeStorageSegment(part, ''))
+    .filter(Boolean)
+    .join('/') || 'uploads';
+
+  const { blob, ext, contentType } = await compressImageToWebpBlob(file, maxWidth, quality);
+  const filePath = `${slugSegment}/${folderSegment}/${Date.now()}.${ext}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from('media')
+    .upload(filePath, blob, {
+      contentType,
+      cacheControl: '31536000',
+      upsert: true
+    });
+
+  if (uploadError) {
+    console.error('[uploadImageToStorage] Supabase Storage upload error:', uploadError);
+    throw new Error(
+      `Falha ao enviar a imagem para o Supabase Storage (bucket media): ${uploadError.message || 'verifique as permissões do bucket.'}`
+    );
+  }
+
+  const {
+    data: { publicUrl }
+  } = supabase.storage.from('media').getPublicUrl(filePath);
+
+  if (!publicUrl || !/^https?:\/\//i.test(publicUrl) || publicUrl.startsWith('data:')) {
+    throw new Error('Não foi possível obter a URL pública da imagem no Supabase Storage.');
+  }
+
+  return publicUrl;
+}
+
+/**
+ * Legacy wrapper routed to central uploadImageToStorage (bucket 'media', zero Base64).
+ */
+export async function uploadToSupabaseStorage(
+  file: File,
+  folder: string = 'logos',
+  businessSlug?: string
+): Promise<string> {
+  return uploadImageToStorage(file, folder, { businessSlug });
+}
+
+/**
+ * Uploads merchant logo via central uploadImageToStorage (max 600px WebP, bucket 'media', zero Base64)
+ * and persists the short public URL in businesses.logo_url.
+ */
+export async function uploadBusinessLogo(
+  file: File,
+  businessId: string,
+  businessSlug?: string
+): Promise<string> {
+  const finalPublicUrl = await uploadImageToStorage(file, 'logos', {
+    businessSlug: businessSlug || businessId || 'merchant',
+    maxWidth: 600,
+    quality: 0.82
+  });
+
+  if (businessId && businessId !== 'biz' && businessId !== 'new_biz') {
     try {
       await supabase
         .from('businesses')
@@ -219,3 +345,16 @@ export async function uploadBusinessLogo(file: File, businessId: string): Promis
 
   return finalPublicUrl;
 }
+
+/**
+ * Uploads the official Platform Logo strictly to Supabase Storage public bucket 'media'.
+ * NEVER returns a Base64 data URL.
+ */
+export async function uploadPlatformLogo(file: File): Promise<string> {
+  return uploadImageToStorage(file, 'logo', {
+    businessSlug: 'platform',
+    maxWidth: 800,
+    quality: 0.85
+  });
+}
+

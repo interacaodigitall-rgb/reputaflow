@@ -29,7 +29,7 @@ import {
   deleteCouponTemplate,
   setBusinessTemplateAccess
 } from '../../lib/dbService';
-import { uploadToSupabaseStorage } from '../../lib/supabase';
+import { uploadImageToStorage } from '../../lib/supabase';
 import { BusinessLogo } from '../common/BusinessLogo';
 
 interface CouponTemplatesManagerProps {
@@ -138,7 +138,11 @@ export const CouponTemplatesManager: React.FC<CouponTemplatesManagerProps> = ({
     setUploading(true);
     setFormError(null);
     try {
-      const url = await uploadToSupabaseStorage(file, 'coupon_templates');
+      const url = await uploadImageToStorage(file, 'coupon_templates', {
+        businessSlug: 'platform',
+        maxWidth: 1200,
+        quality: 0.82
+      });
       if (!url) throw new Error('Não foi possível processar a imagem.');
       setImageUrl(url);
     } catch (err: any) {

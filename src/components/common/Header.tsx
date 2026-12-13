@@ -14,7 +14,7 @@ import {
   Settings
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { BrandLogo, BrandWordmark, BRAND_ICON_URL } from './BrandLogo';
+import { BrandLogo, BrandWordmark, usePlatformBranding } from './BrandLogo';
 import { BusinessLogo } from './BusinessLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -47,6 +47,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const [avatarError, setAvatarError] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { logoUrl: platformLogoUrl } = usePlatformBranding();
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard / Painel', icon: LayoutDashboard },
@@ -191,8 +192,9 @@ export const Header: React.FC<HeaderProps> = ({
                   />
                 ) : (
                   <img
-                    src={BRAND_ICON_URL}
-                    alt="GlowfyHub Avatar"
+                    src={platformLogoUrl}
+                    alt="Avatar da Plataforma"
+                    referrerPolicy="no-referrer"
                     className="w-full h-full object-contain p-0.5"
                   />
                 )}
@@ -396,8 +398,9 @@ export const Header: React.FC<HeaderProps> = ({
                         />
                       ) : (
                         <img
-                          src={BRAND_ICON_URL}
-                          alt="GlowfyHub Avatar"
+                          src={platformLogoUrl}
+                          alt="Avatar da Plataforma"
+                          referrerPolicy="no-referrer"
                           className="w-full h-full object-contain p-0.5"
                         />
                       )}

@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { X, Download, Copy, ExternalLink, QrCode, Check, Smartphone, CheckCircle } from 'lucide-react';
+import { X, Download, Copy, ExternalLink, QrCode, Check, ShieldCheck, ArrowUpRight } from 'lucide-react';
 import { Business } from '../../types';
-import { getMerchantReviewUrl, getNfcRedirectUrl } from '../../lib/urlHelper';
+import { getNfcRedirectUrl, resolveDynamicQrDestination } from '../../lib/urlHelper';
+import { getNfcPlates } from '../../lib/nfcService';
 
 interface QrCodeModalProps {
   business: Business | null;
@@ -16,18 +17,49 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
   onOpenReviewPreview
 }) => {
   const [copied, setCopied] = useState(false);
-  const hasCustomDomain = Boolean(business?.customDomain);
-  const [useQrRoute, setUseQrRoute] = useState(false);
+  const [linkedPlateId, setLinkedPlateId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!business) {
+      setLinkedPlateId(null);
+      return;
+    }
+
+    let isMounted = true;
+    const resolveLinkedPlate = async () => {
+      try {
+        const plates = await getNfcPlates([business]);
+        const found = plates.find(
+          (p) =>
+            p.status === 'active' &&
+            ((p.merchant_id && (p.merchant_id === business.id || p.merchant_id === business.slug)) ||
+              (p.merchant_slug && p.merchant_slug.toLowerCase() === business.slug.toLowerCase()) ||
+              (p.redirect_url && business.slug && p.redirect_url.includes(business.slug)))
+        );
+        if (isMounted) {
+          setLinkedPlateId(found?.id || null);
+        }
+      } catch {
+        if (isMounted) setLinkedPlateId(null);
+      }
+    };
+
+    resolveLinkedPlate();
+    return () => {
+      isMounted = false;
+    };
+  }, [business?.id, business?.slug]);
 
   if (!business) return null;
 
   const merchantSlug = business.slug || business.id;
-  const qrRedirectUrl = getNfcRedirectUrl(merchantSlug);
-  const directReviewUrl = getMerchantReviewUrl(business);
-  const currentQrUrl = hasCustomDomain ? (useQrRoute ? qrRedirectUrl : directReviewUrl) : (useQrRoute ? qrRedirectUrl : directReviewUrl);
+  // REGRA DE OURO: O QR Code impresso aponta SEMPRE para a rota dinâmica fixa /qr/[code]
+  const fixedQrCodeId = linkedPlateId || merchantSlug;
+  const fixedQrUrl = getNfcRedirectUrl(fixedQrCodeId);
+  const destination = resolveDynamicQrDestination(business, fixedQrCodeId);
 
   const handleCopyLink = () => {
-    navigator.clipboard.writeText(currentQrUrl);
+    navigator.clipboard.writeText(fixedQrUrl);
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
   };
@@ -42,53 +74,50 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
     const img = new Image();
 
     img.onload = () => {
-      canvas.width = 400;
-      canvas.height = 540;
+      canvas.width = 420;
+      canvas.height = 550;
       if (ctx) {
-        // Background card
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        // Header color bar
         ctx.fillStyle = '#4F46E5';
         ctx.fillRect(0, 0, canvas.width, 10);
 
-        // Official Badge
         ctx.fillStyle = '#EEF2FF';
         ctx.beginPath();
-        ctx.roundRect(100, 22, 200, 26, 13);
+        ctx.roundRect(105, 22, 210, 26, 13);
         ctx.fill();
         ctx.fillStyle = '#4338CA';
         ctx.font = 'bold 12px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('QR CODE OFICIAL', canvas.width / 2, 40);
+        ctx.fillText(
+          linkedPlateId ? `PLACA QR DINÂMICA #${linkedPlateId}` : 'QR CODE DINÂMICO OFICIAL',
+          canvas.width / 2,
+          40
+        );
 
-        // Business Name
         ctx.fillStyle = '#0F172A';
         ctx.font = 'bold 22px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(business.name, canvas.width / 2, 80);
+        ctx.fillText(business.name, canvas.width / 2, 82);
 
-        // Subtitle
         ctx.fillStyle = '#64748B';
         ctx.font = '14px sans-serif';
-        ctx.fillText('Aponte a câmara para avaliar a sua experiência', canvas.width / 2, 108);
+        ctx.fillText('Aponte a câmara para avaliar a sua experiência', canvas.width / 2, 110);
 
-        // Draw QR code centered
-        ctx.drawImage(img, 75, 130, 250, 250);
+        ctx.drawImage(img, 85, 132, 250, 250);
 
-        // Footer note
         ctx.fillStyle = '#94A3B8';
         ctx.font = '12px sans-serif';
-        ctx.fillText('Avaliação rápida e segura • ReputaFlow', canvas.width / 2, 430);
+        ctx.fillText('QR Code Dinâmico • Avalie em segundos', canvas.width / 2, 430);
 
-        ctx.fillStyle = '#64748B';
-        ctx.font = '10px monospace';
-        ctx.fillText(currentQrUrl, canvas.width / 2, 460);
+        ctx.fillStyle = '#475569';
+        ctx.font = 'bold 11px monospace';
+        ctx.fillText(fixedQrUrl, canvas.width / 2, 460);
 
         const pngFile = canvas.toDataURL('image/png');
         const downloadLink = document.createElement('a');
-        downloadLink.download = `qrcode-${merchantSlug}.png`;
+        downloadLink.download = `qrcode-${fixedQrCodeId}.png`;
         downloadLink.href = pngFile;
         downloadLink.click();
       }
@@ -115,49 +144,50 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
           <h3 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">{business.name}</h3>
 
           <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-xs font-bold mt-1">
-            <CheckCircle className="w-3.5 h-3.5" />
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
             <span>
-              {hasCustomDomain ? `Domínio Oficial • ${business.customDomain}` : `QR Exclusivo Ativo • ?b=${merchantSlug}`}
+              {linkedPlateId ? `QR Dinâmico Fixo • Placa #${linkedPlateId}` : `QR Dinâmico Fixo • /qr/${fixedQrCodeId}`}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center justify-center gap-2 bg-slate-100 p-1.5 rounded-xl text-xs font-semibold">
-          <button
-            onClick={() => setUseQrRoute(false)}
-            className={`flex-1 py-1.5 px-2 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
-              !useQrRoute ? 'bg-white text-indigo-600 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>{hasCustomDomain ? 'Domínio Próprio' : `Link Direto (?b=${merchantSlug})`}</span>
-          </button>
-          <button
-            onClick={() => setUseQrRoute(true)}
-            className={`flex-1 py-1.5 px-2 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
-              useQrRoute ? 'bg-white text-indigo-600 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-            <span>Rota QR (/qr/{merchantSlug})</span>
-          </button>
+        {/* QR Code Container (SEMPRE codificado com https://avalie.glowfh.com/qr/[code]) */}
+        <div className="space-y-2">
+          <div className="p-3 sm:p-4 bg-slate-50 rounded-2xl border border-slate-200 inline-block shadow-inner">
+            <QRCodeSVG
+              id="modal-qr-svg"
+              value={fixedQrUrl}
+              size={190}
+              level="H"
+              includeMargin={true}
+            />
+          </div>
+
+          {/* Legenda informativa discreta do destino atual */}
+          <div className="px-2">
+            <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1 flex-wrap">
+              <span className="font-semibold text-slate-600">Destino atual:</span>
+              <span
+                className={`font-mono font-semibold truncate max-w-[230px] inline-flex items-center gap-0.5 ${
+                  destination.mode === 'custom_redirect'
+                    ? 'text-indigo-600'
+                    : destination.mode === 'custom_domain'
+                    ? 'text-emerald-700'
+                    : 'text-slate-700'
+                }`}
+                title={destination.targetUrl}
+              >
+                <ArrowUpRight className="w-3 h-3 shrink-0" />
+                <span className="truncate">{destination.displayLabel}</span>
+              </span>
+            </p>
+          </div>
         </div>
 
-        {/* QR Code Container */}
-        <div className="p-3 sm:p-4 bg-slate-50 rounded-2xl border border-slate-200 inline-block shadow-inner">
-          <QRCodeSVG
-            id="modal-qr-svg"
-            value={currentQrUrl}
-            size={190}
-            level="H"
-            includeMargin={true}
-          />
-        </div>
-
-        {/* URL Box */}
+        {/* Fixed Dynamic QR URL Box */}
         <div className="bg-slate-50 border border-slate-200 rounded-xl p-2 flex items-center justify-between gap-2 text-left">
-          <div className="font-mono text-[11px] text-slate-600 truncate flex-1 select-all px-1.5" title={currentQrUrl}>
-            {currentQrUrl}
+          <div className="font-mono text-[11px] text-slate-600 truncate flex-1 select-all px-1.5" title={fixedQrUrl}>
+            {fixedQrUrl}
           </div>
           <button
             onClick={handleCopyLink}
@@ -191,13 +221,13 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({
           </button>
 
           <a
-            href={currentQrUrl}
+            href={fixedQrUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl text-xs transition flex items-center justify-center gap-2 min-h-[44px]"
           >
             <ExternalLink className="w-4 h-4" />
-            <span>Abrir Link em Nova Aba</span>
+            <span>Testar Redirecionamento em Nova Aba</span>
           </a>
         </div>
 

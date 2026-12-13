@@ -16,7 +16,11 @@ import {
   ShieldCheck,
   RefreshCw,
   X,
-  AlertCircle
+  AlertCircle,
+  ArrowUpRight,
+  Route,
+  Save,
+  RotateCcw
 } from 'lucide-react';
 import { Business } from '../../types';
 import {
@@ -26,14 +30,23 @@ import {
   linkNfcPlate,
   extractPlateNumber
 } from '../../lib/nfcService';
-import { getNfcRedirectUrl, getMerchantReviewUrl } from '../../lib/urlHelper';
+import {
+  getNfcRedirectUrl,
+  normalizeRedirectUrl,
+  resolveDynamicQrDestination
+} from '../../lib/urlHelper';
+import { updateBusiness } from '../../lib/dbService';
 import { BusinessLogo } from '../common/BusinessLogo';
 
 interface NfcPlatesManagementProps {
   businesses: Business[];
+  onBusinessUpdated?: (updated: Business) => void;
 }
 
-export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ businesses }) => {
+export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
+  businesses,
+  onBusinessUpdated
+}) => {
   const [plates, setPlates] = useState<NfcPlate[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -54,6 +67,15 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
 
   // QR Preview Modal State
   const [previewPlate, setPreviewPlate] = useState<NfcPlate | null>(null);
+
+  // Edit Custom Redirect Destination Modal State
+  const [plateToEditRedirect, setPlateToEditRedirect] = useState<{
+    plate: NfcPlate;
+    business: Business;
+  } | null>(null);
+  const [redirectUrlInput, setRedirectUrlInput] = useState('');
+  const [redirectError, setRedirectError] = useState<string | null>(null);
+  const [savingRedirect, setSavingRedirect] = useState(false);
 
   const showToastMessage = (text: string, type: 'success' | 'error' = 'success') => {
     setToast({ text, type });
@@ -200,23 +222,71 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
     }
   };
 
-  const resolvePlateShareUrl = (plate: NfcPlate): string => {
-    const linkedBiz = businesses.find(
+  const findLinkedBusiness = (plate: NfcPlate): Business | undefined => {
+    return businesses.find(
       (b) =>
         (plate.merchant_id && b.id === plate.merchant_id) ||
         (plate.merchant_slug && b.slug.toLowerCase() === plate.merchant_slug.toLowerCase())
     );
-    if (linkedBiz?.customDomain) {
-      return getMerchantReviewUrl(linkedBiz);
-    }
+  };
+
+  // REGRA DE OURO: O QR Code e o link físico da placa apontam SEMPRE para https://avalie.glowfh.com/qr/[code]
+  const resolvePlateShareUrl = (plate: NfcPlate): string => {
     return getNfcRedirectUrl(plate.id);
+  };
+
+  const openEditRedirectModal = (plate: NfcPlate, biz: Business) => {
+    setPlateToEditRedirect({ plate, business: biz });
+    setRedirectUrlInput(biz.customRedirectUrl || '');
+    setRedirectError(null);
+  };
+
+  const handleSaveRedirectUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!plateToEditRedirect) return;
+
+    const validation = normalizeRedirectUrl(redirectUrlInput);
+    if (!validation.valid) {
+      setRedirectError(validation.error || 'URL de destino inválido.');
+      return;
+    }
+
+    setSavingRedirect(true);
+    setRedirectError(null);
+    try {
+      const targetBiz = plateToEditRedirect.business;
+      await updateBusiness(targetBiz.id, {
+        customRedirectUrl: validation.normalized
+      });
+
+      const updatedBiz: Business = {
+        ...targetBiz,
+        customRedirectUrl: validation.normalized || undefined,
+        updatedAt: new Date().toISOString()
+      };
+      if (onBusinessUpdated) {
+        onBusinessUpdated(updatedBiz);
+      }
+
+      showToastMessage(
+        validation.normalized
+          ? `Destino da Placa #${plateToEditRedirect.plate.id} atualizado para ${validation.normalized}`
+          : `Destino da Placa #${plateToEditRedirect.plate.id} restaurado para o padrão da loja.`,
+        'success'
+      );
+      setPlateToEditRedirect(null);
+    } catch (err: any) {
+      setRedirectError(err?.message || 'Erro ao guardar URL de destino.');
+    } finally {
+      setSavingRedirect(false);
+    }
   };
 
   const handleCopyPlateUrl = (plate: NfcPlate) => {
     const url = resolvePlateShareUrl(plate);
     navigator.clipboard.writeText(url);
     setCopiedId(plate.id);
-    showToastMessage(`Link da placa #${plate.id} copiado: ${url}`, 'success');
+    showToastMessage(`Link fixo da placa #${plate.id} copiado: ${url}`, 'success');
     setTimeout(() => setCopiedId(null), 2500);
   };
 
@@ -461,19 +531,14 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
               plate.status === 'active' &&
               Boolean(plate.merchant_id || plate.merchant_slug || plate.redirect_url);
 
-            const linkedBiz = businesses.find(
-              (b) =>
-                (plate.merchant_id && b.id === plate.merchant_id) ||
-                (plate.merchant_slug && b.slug.toLowerCase() === plate.merchant_slug.toLowerCase())
-            );
+            const linkedBiz = findLinkedBusiness(plate);
             const merchantName = linkedBiz?.name || plate.merchant_name;
             const merchantSlug = linkedBiz?.slug || plate.merchant_slug;
             const qrUrl = resolvePlateShareUrl(plate);
-            const targetUrl = linkedBiz
-              ? getMerchantReviewUrl(linkedBiz)
-              : merchantSlug
-              ? getMerchantReviewUrl({ slug: merchantSlug })
-              : null;
+            const destination = resolveDynamicQrDestination(
+              linkedBiz || (merchantSlug ? { slug: merchantSlug } : null),
+              plate.id
+            );
             const isCopied = copiedId === plate.id;
 
             return (
@@ -554,14 +619,21 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
 
                     <div>
                       <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
-                        Comércio Vinculado
+                        Destino Atual
                       </div>
-                      {isAssigned && (linkedBiz?.customDomain || merchantSlug) ? (
+                      {isAssigned ? (
                         <div
-                          className="font-mono text-[11px] text-[#137333] font-semibold truncate select-all"
-                          title={targetUrl || ''}
+                          className={`font-mono text-[11px] font-semibold truncate flex items-center gap-1 select-all ${
+                            destination.mode === 'custom_redirect'
+                              ? 'text-[#1A73E8]'
+                              : destination.mode === 'custom_domain'
+                              ? 'text-[#137333]'
+                              : 'text-gray-700'
+                          }`}
+                          title={destination.targetUrl}
                         >
-                          {linkedBiz?.customDomain ? `🌐 ${linkedBiz.customDomain}` : `?b=${merchantSlug}`}
+                          <ArrowUpRight className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{destination.displayLabel}</span>
                         </div>
                       ) : (
                         <div className="text-[11px] text-gray-400 italic">
@@ -573,7 +645,7 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
                 </div>
 
                 {/* Action Buttons */}
-                <div className="flex items-center gap-2 pt-1">
+                <div className="flex items-center gap-1.5 flex-wrap pt-1">
                   {!isAssigned ? (
                     <button
                       type="button"
@@ -584,15 +656,33 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
                       <span>Vincular a Comércio</span>
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => openLinkModal(plate)}
-                      className="py-2 px-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
-                      title="Alterar comércio vinculado"
-                    >
-                      <Link2 className="w-3.5 h-3.5 text-[#4285F4]" />
-                      <span>Vincular</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openLinkModal(plate)}
+                        className="py-2 px-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
+                        title="Alterar comércio vinculado"
+                      >
+                        <Link2 className="w-3.5 h-3.5 text-[#4285F4]" />
+                        <span>Vincular</span>
+                      </button>
+
+                      {linkedBiz && (
+                        <button
+                          type="button"
+                          onClick={() => openEditRedirectModal(plate, linkedBiz)}
+                          className={`py-2 px-2.5 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1 cursor-pointer ${
+                            linkedBiz.customRedirectUrl
+                              ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200'
+                              : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
+                          }`}
+                          title="Editar URL de destino sem mudar o QR Code impresso"
+                        >
+                          <Route className="w-3.5 h-3.5" />
+                          <span>Destino</span>
+                        </button>
+                      )}
+                    </>
                   )}
 
                   <button
@@ -603,7 +693,7 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
                         ? 'bg-[#34A853] text-white'
                         : 'bg-[#4285F4]/10 hover:bg-[#4285F4]/15 text-[#1A73E8]'
                     }`}
-                    title="Copiar Link da Placa"
+                    title="Copiar Link Fixo da Placa (/qr/[code])"
                   >
                     {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{isCopied ? 'Copiado' : 'Copiar'}</span>
@@ -853,53 +943,200 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({ busine
       )}
 
       {/* MODAL 3: PREVIEW / DOWNLOAD QR CODE */}
-      {previewPlate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full border border-gray-200 shadow-2xl overflow-hidden text-center animate-fade-in">
-            <div className="h-1.5 w-full google-color-bar" />
-            <div className="p-6 space-y-4 relative">
-              <button
-                onClick={() => setPreviewPlate(null)}
-                className="absolute top-3 right-3 text-gray-400 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-              <div className="space-y-1">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#4285F4]/10 text-[#1A73E8] rounded-full text-xs font-bold">
-                  <Smartphone className="w-3.5 h-3.5" />
-                  <span>Placa QR #{previewPlate.id}</span>
-                </div>
-                <h3 className="text-lg font-bold text-gray-900">
-                  {previewPlate.merchant_name || `Placa #${previewPlate.id}`}
-                </h3>
-                <p className="text-xs text-gray-500 font-mono break-all">
-                  {resolvePlateShareUrl(previewPlate)}
-                </p>
-              </div>
-              <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 inline-block">
-                <QRCodeSVG
-                  id={`modal-plate-qr-${previewPlate.id}`}
-                  value={resolvePlateShareUrl(previewPlate)}
-                  size={210}
-                  level="H"
-                  includeMargin={true}
-                />
-              </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => handleDownloadPlateQr(previewPlate)}
-                  className="flex-1 py-2.5 px-4 bg-[#4285F4] hover:bg-[#3367D6] text-white font-semibold rounded-lg text-xs transition flex items-center justify-center gap-2 cursor-pointer shadow-sm"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Baixar PNG</span>
-                </button>
+      {previewPlate && (() => {
+        const previewBiz = findLinkedBusiness(previewPlate);
+        const previewDest = resolveDynamicQrDestination(
+          previewBiz || (previewPlate.merchant_slug ? { slug: previewPlate.merchant_slug } : null),
+          previewPlate.id
+        );
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 backdrop-blur-xs p-4">
+            <div className="bg-white rounded-2xl max-w-sm w-full border border-gray-200 shadow-2xl overflow-hidden text-center animate-fade-in">
+              <div className="h-1.5 w-full google-color-bar" />
+              <div className="p-6 space-y-4 relative">
                 <button
                   onClick={() => setPreviewPlate(null)}
-                  className="py-2.5 px-4 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold rounded-lg text-xs transition cursor-pointer"
+                  className="absolute top-3 right-3 text-gray-400 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100 cursor-pointer"
                 >
-                  Fechar
+                  <X className="w-4 h-4" />
+                </button>
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#4285F4]/10 text-[#1A73E8] rounded-full text-xs font-bold">
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>Placa QR Dinâmica #{previewPlate.id}</span>
+                  </div>
+                  <h3 className="text-lg font-bold text-gray-900">
+                    {previewBiz?.name || previewPlate.merchant_name || `Placa #${previewPlate.id}`}
+                  </h3>
+                  <p className="text-xs text-gray-500 font-mono break-all">
+                    {resolvePlateShareUrl(previewPlate)}
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <div className="p-4 bg-gray-50 rounded-2xl border border-gray-200 inline-block">
+                    <QRCodeSVG
+                      id={`modal-plate-qr-${previewPlate.id}`}
+                      value={resolvePlateShareUrl(previewPlate)}
+                      size={210}
+                      level="H"
+                      includeMargin={true}
+                    />
+                  </div>
+                  <p className="text-[11px] text-gray-500 flex items-center justify-center gap-1 flex-wrap">
+                    <span className="font-semibold text-gray-600">Destino atual:</span>
+                    <span
+                      className="font-mono font-semibold text-[#1A73E8] truncate max-w-[230px]"
+                      title={previewDest.targetUrl}
+                    >
+                      {previewDest.displayLabel}
+                    </span>
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => handleDownloadPlateQr(previewPlate)}
+                    className="flex-1 py-2.5 px-4 bg-[#4285F4] hover:bg-[#3367D6] text-white font-semibold rounded-lg text-xs transition flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Baixar PNG</span>
+                  </button>
+                  {previewBiz && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const p = previewPlate;
+                        setPreviewPlate(null);
+                        openEditRedirectModal(p, previewBiz);
+                      }}
+                      className="py-2.5 px-3.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold rounded-lg text-xs transition cursor-pointer flex items-center gap-1"
+                    >
+                      <Route className="w-3.5 h-3.5" />
+                      <span>Destino</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setPreviewPlate(null)}
+                    className="py-2.5 px-4 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold rounded-lg text-xs transition cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL 4: EDITAR URL DE DESTINO / REDIRECIONAMENTO PERSONALIZADO */}
+      {plateToEditRedirect && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full border border-gray-200 shadow-2xl overflow-hidden animate-fade-in">
+            <div className="h-1.5 w-full google-color-bar" />
+            <div className="p-6 space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-indigo-50 text-indigo-700 rounded-full text-[11px] font-semibold">
+                    <Route className="w-3.5 h-3.5" />
+                    <span>Redirecionamento Dinâmico • Placa #{plateToEditRedirect.plate.id}</span>
+                  </div>
+                  <h3 className="text-base font-bold text-gray-900">
+                    {plateToEditRedirect.business.name}
+                  </h3>
+                  <p className="text-[11px] font-mono text-gray-500">
+                    QR Fixo: {getNfcRedirectUrl(plateToEditRedirect.plate.id)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPlateToEditRedirect(null)}
+                  className="p-1.5 text-gray-400 hover:text-gray-700 rounded-lg hover:bg-gray-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
                 </button>
               </div>
+
+              {redirectError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{redirectError}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleSaveRedirectUrl} className="space-y-4">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-xs font-bold text-gray-700">
+                      URL de Destino / Redirecionamento Personalizado
+                    </label>
+                    {redirectUrlInput.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRedirectUrlInput('');
+                          setRedirectError(null);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-500 hover:text-rose-600 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Limpar</span>
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={redirectUrlInput}
+                    onChange={(e) => {
+                      setRedirectUrlInput(e.target.value);
+                      if (redirectError) setRedirectError(null);
+                    }}
+                    placeholder="Ex: https://avalie.misternavalha.com ou qualquer link externo"
+                    className="w-full px-3 py-2.5 text-xs font-mono rounded-xl border border-gray-300 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                  />
+                  <p className="text-[11px] text-gray-500 mt-1.5 leading-relaxed">
+                    Altere o destino desta placa quando quiser sem mudar o QR Code impresso. Se vazio, usa o domínio próprio da loja ou a página padrão de avaliação.
+                  </p>
+                </div>
+
+                <div className="p-3 bg-gray-50 rounded-xl border border-gray-200 text-[11px] text-gray-600 space-y-1">
+                  <div className="font-semibold text-gray-700">Prioridade ativa ao ler o QR:</div>
+                  <div>1. URL de destino personalizado (se preenchido)</div>
+                  <div>
+                    2. Domínio próprio:{' '}
+                    <span className="font-mono font-semibold text-gray-800">
+                      {plateToEditRedirect.business.customDomain || 'não configurado'}
+                    </span>
+                  </div>
+                  <div>
+                    3. Página padrão:{' '}
+                    <span className="font-mono text-gray-700">
+                      avalie.glowfh.com/qr/{plateToEditRedirect.plate.id}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                  <button
+                    type="button"
+                    disabled={savingRedirect}
+                    onClick={() => setPlateToEditRedirect(null)}
+                    className="py-2 px-4 bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 rounded-lg text-xs font-semibold transition cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingRedirect}
+                    className="py-2 px-4 bg-[#4285F4] hover:bg-[#3367D6] text-white rounded-lg text-xs font-semibold shadow-sm transition flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingRedirect ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    <span>{savingRedirect ? 'A guardar...' : 'Guardar Destino'}</span>
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         </div>

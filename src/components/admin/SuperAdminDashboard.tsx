@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { supabase } from '../../lib/supabase';
+import { supabase, uploadPlatformLogo, uploadImageToStorage } from '../../lib/supabase';
 
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
@@ -38,7 +38,9 @@ import {
   Ticket,
   CalendarPlus,
   Crown,
-  Phone
+  Phone,
+  ArrowUpRight,
+  RotateCcw
 } from 'lucide-react';
 import { Business, Customer, Review, RecoveryCase, Plan, PlatformSettings, SubscriptionStatus } from '../../types';
 import { useAuth } from '../../context/AuthContext';
@@ -47,7 +49,8 @@ import {
   updateBusiness,
   deleteBusiness,
   savePlatformSettings,
-  uploadImage,
+  savePlatformLogoUrl,
+  sanitizePlatformLogoUrl,
   isMatchingBusiness,
   getBusinessSubscriptionState,
   formatPlanBillingLabel
@@ -55,12 +58,14 @@ import {
 import {
   getMerchantReviewUrl,
   normalizeCustomDomain,
+  normalizeRedirectUrl,
   slugify,
   normalizeGoogleReviewUrl,
   convertGoogleMapsToReviewUrl
 } from '../../lib/urlHelper';
 import { QrCodeModal } from '../common/QrCodeModal';
 import { BusinessLogo } from '../common/BusinessLogo';
+import { BRAND_LOGO_URL } from '../common/BrandLogo';
 import { NfcPlatesManagement } from './NfcPlatesManagement';
 import { SaasPlansManager } from './SaasPlansManager';
 import { CouponTemplatesManager } from './CouponTemplatesManager';
@@ -118,6 +123,9 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             name: String(row.name || 'Comércio Sem Nome'),
             slug: String(row.slug || '').toLowerCase(),
             customDomain: normalizeCustomDomain(row.custom_domain || row.customDomain) || undefined,
+            customRedirectUrl:
+              normalizeRedirectUrl(row.custom_redirect_url || row.customRedirectUrl).normalized ||
+              undefined,
             category: String(row.category || 'Comércio & Serviços'),
             phone: String(row.phone || ''),
             email: String(row.email || ''),
@@ -215,6 +223,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [newBizName, setNewBizName] = useState('');
   const [newBizSlug, setNewBizSlug] = useState('');
   const [newBizCustomDomain, setNewBizCustomDomain] = useState('');
+  const [newBizCustomRedirectUrl, setNewBizCustomRedirectUrl] = useState('');
   const [isSlugManuallyEdited, setIsSlugManuallyEdited] = useState(false);
   const [newBizCategory, setNewBizCategory] = useState('');
   const [newBizPhone, setNewBizPhone] = useState('');
@@ -257,8 +266,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       return;
     }
 
-    if (file.size > 10 * 1024 * 1024) {
-      setCreateError('O ficheiro é demasiado grande. Escolha uma imagem de até 10MB.');
+    if (file.size > 15 * 1024 * 1024) {
+      setCreateError('O ficheiro é demasiado grande. Escolha uma imagem de até 15 MB.');
       return;
     }
 
@@ -266,12 +275,19 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     setCreateError(null);
 
     try {
-      const publicUrl = await uploadImage(file, 'new_biz');
+      const targetSlug = slugify(newBizSlug || newBizName) || 'new-merchant';
+      const publicUrl = await uploadImageToStorage(file, 'logos', {
+        businessSlug: targetSlug,
+        maxWidth: 600,
+        quality: 0.82
+      });
       setNewBizLogoUrl(publicUrl);
       setModalLogoPreview(publicUrl);
     } catch (err: any) {
-      console.warn('Modal logo upload notice:', err);
+      console.error('Modal logo upload error:', err);
+      setCreateError(err?.message || 'Erro ao enviar logótipo para o Supabase Storage.');
     } finally {
+      if (e.target) e.target.value = '';
       setUploadingModalLogo(false);
     }
   };
@@ -289,6 +305,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [editBizName, setEditBizName] = useState('');
   const [editBizSlug, setEditBizSlug] = useState('');
   const [editBizCustomDomain, setEditBizCustomDomain] = useState('');
+  const [editBizCustomRedirectUrl, setEditBizCustomRedirectUrl] = useState('');
   const [editBizCategory, setEditBizCategory] = useState('');
   const [editBizPhone, setEditBizPhone] = useState('');
   const [editBizEmail, setEditBizEmail] = useState('');
@@ -297,15 +314,42 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [editBizCurrency, setEditBizCurrency] = useState<'EUR' | 'BRL'>('EUR');
   const [editBizGoogleUrl, setEditBizGoogleUrl] = useState('');
   const [editBizLogoUrl, setEditBizLogoUrl] = useState('');
+  const [uploadingEditLogo, setUploadingEditLogo] = useState(false);
   const [editBizStatus, setEditBizStatus] = useState<'active' | 'suspended'>('active');
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+
+  const handleEditModalLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingBusiness) return;
+
+    setUploadingEditLogo(true);
+    setEditError(null);
+    try {
+      const targetSlug =
+        slugify(editBizSlug || editBizName || editingBusiness.slug) || editingBusiness.id;
+      const publicUrl = await uploadImageToStorage(file, 'logos', {
+        businessSlug: targetSlug,
+        maxWidth: 600,
+        quality: 0.82
+      });
+      setEditBizLogoUrl(publicUrl);
+      showToast('Logótipo enviado para o Storage! Clique em Guardar Alterações.', 'success');
+    } catch (err: any) {
+      console.error('Edit modal logo upload error:', err);
+      setEditError(err?.message || 'Erro ao enviar logótipo para o Supabase Storage.');
+    } finally {
+      if (e.target) e.target.value = '';
+      setUploadingEditLogo(false);
+    }
+  };
 
   const handleOpenEditModal = (biz: Business) => {
     setEditingBusiness(biz);
     setEditBizName(biz.name);
     setEditBizSlug(biz.slug);
     setEditBizCustomDomain(biz.customDomain || '');
+    setEditBizCustomRedirectUrl(biz.customRedirectUrl || '');
     setEditBizCategory(biz.category || '');
     setEditBizPhone(biz.phone || '');
     setEditBizEmail(biz.email || '');
@@ -372,6 +416,12 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       }
 
       const cleanCustomDomain = normalizeCustomDomain(editBizCustomDomain);
+      const redirValidation = normalizeRedirectUrl(editBizCustomRedirectUrl);
+      if (!redirValidation.valid) {
+        setEditError(redirValidation.error || 'URL de destino / redirecionamento inválido.');
+        setSavingEdit(false);
+        return;
+      }
 
       const selectedPlanObj = plans.find((p) => p.id === editBizPlan);
       const isTrialPlan =
@@ -391,11 +441,12 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         }
       }
 
-      // PASSO 1: BLINDAGEM DO PAYLOAD DE UPDATE (inclui explicitamente name, slug e customDomain)
+      // PASSO 1: BLINDAGEM DO PAYLOAD DE UPDATE (inclui explicitamente name, slug, customDomain e customRedirectUrl)
       const payload: Partial<Business> = {
         name: cleanName,
         slug: cleanSlug,
         customDomain: cleanCustomDomain,
+        customRedirectUrl: redirValidation.normalized,
         category: editBizCategory.trim() || 'Comércio & Serviços',
         phone: editBizPhone.trim(),
         email: editBizEmail.trim(),
@@ -418,6 +469,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         name: cleanName,
         slug: cleanSlug,
         customDomain: cleanCustomDomain || undefined,
+        customRedirectUrl: redirValidation.normalized || undefined,
         updatedAt: new Date().toISOString()
       };
 
@@ -445,6 +497,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
   // Settings State
   const [platformName, setPlatformName] = useState(settings?.platformName || 'ReputaFlow');
+  const [platformLogoUrl, setPlatformLogoUrl] = useState<string | null>(
+    sanitizePlatformLogoUrl(settings?.platformLogoUrl)
+  );
+  const [uploadingPlatformLogo, setUploadingPlatformLogo] = useState(false);
+  const [removingPlatformLogo, setRemovingPlatformLogo] = useState(false);
   const [supportEmail, setSupportEmail] = useState(settings?.supportEmail || 'suporte@reputaflow.com');
   const [supportWhatsapp, setSupportWhatsapp] = useState(settings?.supportWhatsapp || '351910000000');
   const [defaultGoogleInstructions, setDefaultGoogleInstructions] = useState(
@@ -456,6 +513,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   useEffect(() => {
     if (settings) {
       setPlatformName(settings.platformName || 'ReputaFlow');
+      setPlatformLogoUrl(sanitizePlatformLogoUrl(settings.platformLogoUrl));
       setSupportEmail(settings.supportEmail || 'suporte@reputaflow.com');
       setSupportWhatsapp(settings.supportWhatsapp || '351910000000');
       setDefaultGoogleInstructions(
@@ -463,7 +521,51 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           'Agradecemos a sua avaliação sincera! O seu feedback ajuda outros clientes na comunidade.'
       );
     }
-  }, [settings?.platformName, settings?.supportEmail, settings?.supportWhatsapp]);
+  }, [
+    settings?.platformName,
+    settings?.platformLogoUrl,
+    settings?.supportEmail,
+    settings?.supportWhatsapp
+  ]);
+
+  const handlePlatformLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploadingPlatformLogo(true);
+    try {
+      const publicUrl = await uploadPlatformLogo(file);
+      const { settings: updated } = await savePlatformLogoUrl(publicUrl);
+      setPlatformLogoUrl(updated.platformLogoUrl || null);
+      if (onSettingsUpdated) {
+        onSettingsUpdated(updated);
+      }
+      showToast('Logótipo oficial da plataforma atualizado com sucesso!', 'success');
+    } catch (err: any) {
+      console.error('[SuperAdmin] Platform logo upload error:', err);
+      showToast(err?.message || 'Erro ao enviar logótipo para o Supabase Storage.', 'error');
+    } finally {
+      setUploadingPlatformLogo(false);
+    }
+  };
+
+  const handleRemovePlatformLogo = async () => {
+    setRemovingPlatformLogo(true);
+    try {
+      const { settings: updated } = await savePlatformLogoUrl(null);
+      setPlatformLogoUrl(null);
+      if (onSettingsUpdated) {
+        onSettingsUpdated(updated);
+      }
+      showToast('Logótipo oficial restaurado para o padrão da plataforma.', 'success');
+    } catch (err: any) {
+      console.error('[SuperAdmin] Restore platform logo error:', err);
+      showToast(err?.message || 'Erro ao restaurar o logótipo padrão.', 'error');
+    } finally {
+      setRemovingPlatformLogo(false);
+    }
+  };
 
   // Global Metrics (Section 7)
   const globalStats = useMemo(() => {
@@ -535,6 +637,13 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       const ownerId = currentUser?.uid || `owner_${finalSlug}_${Date.now().toString(36).slice(-4)}`;
 
       const cleanCustomDomain = normalizeCustomDomain(newBizCustomDomain);
+      const redirValidation = normalizeRedirectUrl(newBizCustomRedirectUrl);
+      if (!redirValidation.valid) {
+        setCreateError(redirValidation.error || 'URL de destino / redirecionamento inválido.');
+        setCreating(false);
+        return;
+      }
+
       const selectedPlanObj = plans.find((p) => p.id === newBizPlan);
       const isTrialSelected =
         newBizPlan === 'trial_7d' || selectedPlanObj?.billingType === 'gratis_7d';
@@ -547,6 +656,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         name: newBizName.trim(),
         slug: finalSlug,
         customDomain: cleanCustomDomain || undefined,
+        customRedirectUrl: redirValidation.normalized || undefined,
         category: newBizCategory.trim() || 'Comércio & Serviços',
         phone: newBizPhone.trim(),
         email: finalEmail,
@@ -578,6 +688,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       setNewBizName('');
       setNewBizSlug('');
       setNewBizCustomDomain('');
+      setNewBizCustomRedirectUrl('');
       setIsSlugManuallyEdited(false);
       setNewBizCategory('');
       setNewBizPhone('');
@@ -699,16 +810,17 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     setSavingSettings(true);
     try {
       const updatedSettings: PlatformSettings = {
-        id: 'global',
+        id: 'default',
         platformName,
+        platformLogoUrl,
         supportEmail,
         supportWhatsapp: supportWhatsapp.replace(/\D/g, '') || '351910000000',
         defaultGoogleReviewInstructions: defaultGoogleInstructions,
         allowPublicRegistration: true
       };
-      await savePlatformSettings(updatedSettings);
+      const saved = await savePlatformSettings(updatedSettings);
       if (onSettingsUpdated) {
-        onSettingsUpdated(updatedSettings);
+        onSettingsUpdated(saved);
       }
       showToast('Parâmetros globais guardados com sucesso!', 'success');
     } catch (err: any) {
@@ -961,6 +1073,19 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                                 </span>
                               </div>
                             )}
+                            {b.customRedirectUrl && (
+                              <div className="mt-1">
+                                <span
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200/80 text-[10px] font-mono font-semibold max-w-[220px]"
+                                  title={`Redirecionamento ativo: ${b.customRedirectUrl}`}
+                                >
+                                  <ArrowUpRight className="w-3 h-3 shrink-0" strokeWidth={1.75} />
+                                  <span className="truncate">
+                                    {b.customRedirectUrl.replace(/^https?:\/\//i, '')}
+                                  </span>
+                                </span>
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -1170,6 +1295,90 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       {/* TAB 3: PLATFORM SETTINGS */}
       {activeTab === 'settings' && (
         <div className="space-y-6 max-w-2xl">
+          {/* Branding: Logotipo Oficial da Plataforma */}
+          <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs space-y-5">
+            <div className="border-b border-slate-100 pb-3 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+                  <ImageIcon className="w-4 h-4 text-amber-500" strokeWidth={1.75} />
+                  <span>Logotipo Oficial da Plataforma</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  Aplicado automaticamente na página de Login (Mobile e PC), menu do painel e rodapé.
+                </p>
+              </div>
+            </div>
+
+            {/* Pré-visualização em Fundo Escuro */}
+            <div className="space-y-2">
+              <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Pré-visualização em Fundo Escuro (Login)
+              </span>
+              <div className="relative overflow-hidden rounded-2xl bg-[#090B10] border border-slate-800 px-6 py-8 flex flex-col items-center justify-center gap-3 min-h-[140px]">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-12 -right-12 w-40 h-40 rounded-full bg-amber-500/10 blur-2xl"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -bottom-12 -left-12 w-40 h-40 rounded-full bg-orange-500/10 blur-2xl"
+                />
+                <img
+                  src={platformLogoUrl || BRAND_LOGO_URL}
+                  alt={platformName || 'Logotipo da Plataforma'}
+                  referrerPolicy="no-referrer"
+                  className="relative z-10 max-h-20 max-w-[240px] w-auto h-auto object-contain"
+                />
+                <span className="relative z-10 text-[11px] text-slate-400">
+                  {platformLogoUrl ? 'Logótipo personalizado ativo (Supabase Storage)' : 'A utilizar logótipo padrão da plataforma'}
+                </span>
+              </div>
+            </div>
+
+            {/* Botões de Upload & Restaurar Padrão */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+              <label
+                className={`inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-bold transition min-h-[42px] cursor-pointer shadow-xs ${
+                  uploadingPlatformLogo
+                    ? 'bg-slate-200 text-slate-500 pointer-events-none'
+                    : 'bg-slate-900 hover:bg-slate-800 text-white'
+                }`}
+              >
+                {uploadingPlatformLogo ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <Upload className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                )}
+                <span>{uploadingPlatformLogo ? 'A enviar para o Storage...' : 'Carregar Logótipo (PNG / WEBP / SVG)'}</span>
+                <input
+                  type="file"
+                  accept=".png,.webp,.svg,.jpg,.jpeg,image/png,image/webp,image/svg+xml,image/jpeg"
+                  onChange={handlePlatformLogoUpload}
+                  disabled={uploadingPlatformLogo || removingPlatformLogo}
+                  className="hidden"
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={handleRemovePlatformLogo}
+                disabled={!platformLogoUrl || uploadingPlatformLogo || removingPlatformLogo}
+                className="inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-semibold border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-45 disabled:cursor-not-allowed transition min-h-[42px] cursor-pointer"
+              >
+                {removingPlatformLogo ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <RotateCcw className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                )}
+                <span>Remover / Restaurar Padrão</span>
+              </button>
+            </div>
+
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Recomendamos ficheiros <strong>PNG, WEBP ou SVG</strong> com fundo transparente. A imagem é otimizada automaticamente e guardada no bucket público <code className="px-1.5 py-0.5 bg-slate-100 rounded text-slate-700 font-mono text-[10px]">media</code> do Supabase Storage (apenas a URL pública curta é guardada na base de dados).
+            </p>
+          </div>
+
           <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs">
             <form onSubmit={handleSaveSettings} className="space-y-4">
               <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider border-b border-slate-100 pb-2">
@@ -1293,7 +1502,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
       {/* TAB 4: NFC PLATES MANAGEMENT */}
       {activeTab === 'nfc' && (
-        <NfcPlatesManagement businesses={effectiveBusinesses} />
+        <NfcPlatesManagement
+          businesses={effectiveBusinesses}
+          onBusinessUpdated={syncUpdatedBizLocally}
+        />
       )}
 
       {/* Modal: Criar Comerciante */}
@@ -1383,6 +1595,38 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 />
                 <span className="block text-[10px] text-slate-400 mt-0.5">
                   Abre diretamente a página de avaliação deste comércio sem precisar de ?b=slug.
+                </span>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-bold text-slate-700">
+                    URL de Destino / Redirecionamento Personalizado{' '}
+                    <span className="font-normal text-slate-400">(opcional)</span>
+                  </label>
+                  {newBizCustomRedirectUrl.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setNewBizCustomRedirectUrl('')}
+                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 hover:text-rose-600 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Limpar</span>
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  placeholder="Ex: https://avalie.misternavalha.com ou qualquer link externo"
+                  value={newBizCustomRedirectUrl}
+                  onChange={(e) => {
+                    setNewBizCustomRedirectUrl(e.target.value);
+                    if (createError) setCreateError(null);
+                  }}
+                  className="w-full text-xs p-2.5 rounded-xl border border-slate-200 outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                />
+                <span className="block text-[10px] text-slate-400 mt-0.5 leading-relaxed">
+                  Altere o destino desta placa quando quiser sem mudar o QR Code impresso. Se vazio, usa o domínio próprio da loja ou a página padrão de avaliação.
                 </span>
               </div>
 
@@ -1851,14 +2095,72 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">URL do Logótipo</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-bold text-slate-700">
+                    URL de Destino / Redirecionamento Personalizado{' '}
+                    <span className="font-normal text-slate-400">(opcional)</span>
+                  </label>
+                  {editBizCustomRedirectUrl.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditBizCustomRedirectUrl('');
+                        if (editError) setEditError(null);
+                      }}
+                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 hover:text-rose-600 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Limpar</span>
+                    </button>
+                  )}
+                </div>
                 <input
-                  type="url"
-                  value={editBizLogoUrl}
-                  onChange={(e) => setEditBizLogoUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
+                  type="text"
+                  value={editBizCustomRedirectUrl}
+                  onChange={(e) => {
+                    setEditBizCustomRedirectUrl(e.target.value);
+                    if (editError) setEditError(null);
+                  }}
+                  placeholder="Ex: https://avalie.misternavalha.com ou qualquer link externo"
+                  className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none font-mono"
                 />
+                <span className="block text-[10px] text-slate-400 mt-0.5 leading-relaxed">
+                  Altere o destino desta placa quando quiser sem mudar o QR Code impresso. Se vazio, usa o domínio próprio da loja ou a página padrão de avaliação.
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Logótipo da Loja (Supabase Storage ou URL)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={editBizLogoUrl}
+                    onChange={(e) => setEditBizLogoUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="flex-1 text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none"
+                  />
+                  <label
+                    className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-bold border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 transition cursor-pointer shrink-0 ${
+                      uploadingEditLogo ? 'opacity-50 pointer-events-none' : ''
+                    }`}
+                  >
+                    {uploadingEditLogo ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>{uploadingEditLogo ? 'A enviar...' : 'Enviar'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                      onChange={handleEditModalLogoUpload}
+                      disabled={uploadingEditLogo}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">

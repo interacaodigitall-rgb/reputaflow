@@ -1,16 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Store } from 'lucide-react';
+import { Business } from '../../types';
 import { supabase } from '../../lib/supabase';
 import {
   extractNfcPlateId,
   extractSlugFromUrl,
   findBestMatchingPlate,
   isPlateAssignedAndActive,
-  isSamePlateCode
+  isSamePlateCode,
+  isSameDestinationUrl,
+  normalizeCustomDomain,
+  normalizeRedirectUrl
 } from '../../lib/urlHelper';
 import { incrementNfcScan, mapNfcRow } from '../../lib/nfcService';
 import { fetchGlobalCloudData } from '../../lib/cloudSync';
-import { getBusinessBySlug, getLocalBusinesses, normalizeKey } from '../../lib/dbService';
+import { getLocalBusinesses, mapBusinessRow, normalizeKey } from '../../lib/dbService';
+import { PublicReviewPage } from './PublicReviewPage';
 
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
@@ -18,102 +23,151 @@ export const revalidate = 0;
 
 interface NfcRedirectPageProps {
   plateId?: string;
-  onPlateResolved?: (slug: string) => void;
 }
 
-export const NfcRedirectPage: React.FC<NfcRedirectPageProps> = ({
-  plateId: propPlateId,
-  onPlateResolved
-}) => {
-  const redirectedRef = useRef(false);
+function findBusinessInList(
+  businesses: Business[],
+  candidates: Array<string | null | undefined>
+): Business | null {
+  const cleanKeys = candidates
+    .map((c) => normalizeKey(String(c || '')))
+    .filter(Boolean);
+  if (cleanKeys.length === 0) return null;
+
+  for (const key of cleanKeys) {
+    const match = businesses.find(
+      (b) =>
+        normalizeKey(b.id) === key ||
+        normalizeKey(b.slug) === key ||
+        normalizeKey(b.ownerId || '') === key
+    );
+    if (match) return match;
+  }
+  return null;
+}
+
+export const NfcRedirectPage: React.FC<NfcRedirectPageProps> = ({ plateId: propPlateId }) => {
+  const handledRef = useRef(false);
+  const [resolving, setResolving] = useState(true);
+  const [resolvedBusiness, setResolvedBusiness] = useState<Business | null>(null);
   const [notFoundCode, setNotFoundCode] = useState<string | null>(null);
 
   useEffect(() => {
     let isCancelled = false;
+    handledRef.current = false;
+    setResolving(true);
+    setResolvedBusiness(null);
+    setNotFoundCode(null);
 
-    const executeInstantRedirect = async () => {
-      // PASSO 1: LIMPEZA DE SESSÃO E CACHE ANTERIOR ANTES DO REDIRECIONAMENTO
+    const resolveDynamicQrRoute = async () => {
+      // Limpeza de cache de tenant anterior para evitar contaminação entre leituras
       try {
         localStorage.removeItem('active_tenant_slug');
         localStorage.removeItem('current_establishment_id');
-        localStorage.removeItem('reputaflow_nfc_plates_cache');
         sessionStorage.clear();
-      } catch {}
+      } catch {
+        // ignore storage restrictions
+      }
 
       const rawCode = (propPlateId || extractNfcPlateId() || '').trim();
       if (!rawCode) {
-        if (!isCancelled) setNotFoundCode('vazio');
+        if (!isCancelled) {
+          setNotFoundCode('vazio');
+          setResolving(false);
+        }
         return;
       }
 
-      const redirectToSlug = (slug: string, scanId?: string) => {
-        if (isCancelled || redirectedRef.current) return;
-        const cleanSlug = String(slug || '').trim();
-        if (!cleanSlug) return;
-        try {
-          localStorage.removeItem('active_tenant_slug');
-          localStorage.removeItem('current_establishment_id');
-          sessionStorage.clear();
-        } catch {}
-        redirectedRef.current = true;
-        incrementNfcScan(scanId || cleanSlug).catch(() => {});
-        window.location.replace(`/r/${encodeURIComponent(cleanSlug)}`);
-      };
+      const applyDestinationPriority = (biz: Business, scanId: string) => {
+        if (isCancelled || handledRef.current) return;
+        handledRef.current = true;
 
-      const cleanCode = rawCode.toUpperCase().replace(/^#+/, '');
-      const isPureNumericOrLegacyPlate = /^(?:QRC|NFC|PLACA|PLATE)?[-_#]?\d+$/i.test(rawCode);
-      const normRaw = normalizeKey(rawCode);
+        // Contabiliza leitura da placa/QR em segundo plano
+        incrementNfcScan(scanId || biz.slug || biz.id).catch(() => {});
 
-      try {
-        // 1. SE NÃO FOR CÓDIGO NUMÉRICO, PROCURA DIRETAMENTE O SLUG/ID NO SUPABASE
-        if (!isPureNumericOrLegacyPlate) {
-          const directBiz = await getBusinessBySlug(rawCode);
-          if (directBiz && directBiz.slug) {
-            redirectToSlug(directBiz.slug, directBiz.slug);
+        const currentHref = typeof window !== 'undefined' ? window.location.href : '';
+        const currentHost =
+          typeof window !== 'undefined' ? normalizeCustomDomain(window.location.hostname) : '';
+
+        // PRIORIDADE 1: URL de Destino / Redirecionamento Personalizado (`custom_redirect_url`)
+        const customRedir = normalizeRedirectUrl(biz.customRedirectUrl);
+        if (customRedir.valid && customRedir.normalized) {
+          if (!isSameDestinationUrl(customRedir.normalized, currentHref)) {
+            window.location.replace(customRedir.normalized);
             return;
           }
         }
 
-        // 2. FONTE ÚNICA DA VERDADE (SUPABASE): Consulta simultânea a `businesses` e `nfc_plates` sem cache
+        // PRIORIDADE 2: Domínio Próprio do Estabelecimento (`custom_domain`)
+        const cleanDomain = normalizeCustomDomain(biz.customDomain);
+        if (cleanDomain && currentHost !== cleanDomain) {
+          const domainUrl = `https://${cleanDomain}`;
+          if (!isSameDestinationUrl(domainUrl, currentHref)) {
+            window.location.replace(domainUrl);
+            return;
+          }
+        }
+
+        // PRIORIDADE 3: Nenhum configurado (ou já no destino) — renderiza a página pública diretamente em /qr/[code]
+        setResolvedBusiness(biz);
+        setResolving(false);
+      };
+
+      const cleanCode = rawCode.toUpperCase().replace(/^#+/, '');
+      const isPureNumericOrLegacyPlate = /^(?:QRC|NFC|PLACA|PLATE)?[-_#]?\d+$/i.test(rawCode);
+
+      try {
+        // 1. FONTE ÚNICA DA VERDADE (SUPABASE): Consulta fresca sem cache a `businesses` e `nfc_plates`
         const [supaBizRes, supaNfcRes] = await Promise.all([
           supabase.from('businesses').select('*'),
           supabase.from('nfc_plates').select('*')
         ]);
 
-        const supaBusinesses = Array.isArray(supaBizRes.data) ? supaBizRes.data : [];
+        if (isCancelled) return;
+
+        const supaRawBusinesses = Array.isArray(supaBizRes.data) ? supaBizRes.data : [];
+        const supaBusinesses: Business[] = supaRawBusinesses
+          .map(mapBusinessRow)
+          .filter((b) => Boolean(b && b.id && b.name));
         const supaPlates = Array.isArray(supaNfcRes.data) ? supaNfcRes.data : [];
 
-        // Verifica match direto por slug ou id nos comércios do Supabase
-        const directSupaBiz = supaBusinesses.find(
-          (b: any) =>
-            b &&
-            (normalizeKey(b.slug || '') === normRaw ||
-              normalizeKey(b.id || '') === normRaw ||
-              normalizeKey(b.owner_id || '') === normRaw)
-        );
-        if (directSupaBiz && directSupaBiz.slug) {
-          redirectToSlug(directSupaBiz.slug, directSupaBiz.slug);
-          return;
+        // 1a. Match direto na tabela `businesses` (ex: /qr/sixbarber ou /qr/mrnavalha)
+        if (!isPureNumericOrLegacyPlate) {
+          const directBiz = findBusinessInList(supaBusinesses, [rawCode]);
+          if (directBiz) {
+            applyDestinationPriority(directBiz, rawCode);
+            return;
+          }
         }
 
-        // Verifica match na tabela `nfc_plates` do Supabase
+        // 1b. Match na tabela `nfc_plates` (ex: /qr/002 -> merchant_id / redirect_url -> Business)
         if (supaPlates.length > 0) {
           const matchedNfc = findBestMatchingPlate(supaPlates, cleanCode);
           if (matchedNfc && isPlateAssignedAndActive(matchedNfc)) {
-            const mapped = mapNfcRow(matchedNfc, supaBusinesses as any);
+            const mappedPlate = mapNfcRow(matchedNfc, supaBusinesses);
             const targetSlug =
-              mapped.merchant_slug ||
-              extractSlugFromUrl(mapped.redirect_url) ||
-              mapped.merchant_id ||
+              mappedPlate.merchant_slug ||
+              extractSlugFromUrl(mappedPlate.redirect_url) ||
               null;
-            if (targetSlug) {
-              redirectToSlug(String(targetSlug).trim(), mapped.id || cleanCode);
+            const matchedBiz = findBusinessInList(supaBusinesses, [
+              mappedPlate.merchant_id,
+              targetSlug
+            ]);
+            if (matchedBiz) {
+              applyDestinationPriority(matchedBiz, mappedPlate.id || cleanCode);
               return;
             }
           }
         }
 
-        // 3. Fallback caso Supabase esteja offline: Server API + CloudSync
+        // 1c. Mesmo para códigos curtos/alfanuméricos, tenta match direto em `businesses`
+        const fallbackDirectSupa = findBusinessInList(supaBusinesses, [rawCode]);
+        if (fallbackDirectSupa) {
+          applyDestinationPriority(fallbackDirectSupa, rawCode);
+          return;
+        }
+
+        // 2. Fallback caso Supabase esteja temporariamente inacessível: Server API + CloudSync + Local
         const [serverPlate, cloudData] = await Promise.all([
           fetch(`/api/nfc/${encodeURIComponent(cleanCode)}?_v=${Date.now()}`, {
             cache: 'no-store'
@@ -127,14 +181,25 @@ export const NfcRedirectPage: React.FC<NfcRedirectPageProps> = ({
           fetchGlobalCloudData(true).catch(() => null)
         ]);
 
-        if (isCancelled || redirectedRef.current) return;
+        if (isCancelled || handledRef.current) return;
 
-        const allKnownBusinesses = [
+        const cloudBusinesses: Business[] = Array.isArray(cloudData?.businesses)
+          ? cloudData.businesses.map(mapBusinessRow)
+          : [];
+        const allKnownBusinesses: Business[] = [
           ...supaBusinesses,
-          ...(Array.isArray(cloudData?.businesses) ? cloudData!.businesses : []),
+          ...cloudBusinesses,
           ...getLocalBusinesses()
         ];
 
+        // Match direto nos comércios conhecidos
+        const directFallbackBiz = findBusinessInList(allKnownBusinesses, [rawCode]);
+        if (directFallbackBiz) {
+          applyDestinationPriority(directFallbackBiz, rawCode);
+          return;
+        }
+
+        // Match via placas de fallback (server/cloud)
         let cloudPlate = null;
         if (cloudData && Array.isArray(cloudData.nfcPlates) && cloudData.nfcPlates.length > 0) {
           const matched = findBestMatchingPlate(cloudData.nfcPlates, cleanCode);
@@ -150,48 +215,68 @@ export const NfcRedirectPage: React.FC<NfcRedirectPageProps> = ({
 
         const winningPlate = findBestMatchingPlate(allCandidates, cleanCode);
         if (winningPlate && isPlateAssignedAndActive(winningPlate)) {
-          const tenantSlug =
-            winningPlate.merchant_slug ||
-            extractSlugFromUrl(winningPlate.redirect_url) ||
-            winningPlate.merchant_id ||
-            null;
-          if (tenantSlug) {
-            redirectToSlug(String(tenantSlug).trim(), winningPlate.id || cleanCode);
+          const targetSlug =
+            winningPlate.merchant_slug || extractSlugFromUrl(winningPlate.redirect_url) || null;
+          const resolvedFromPlate = findBusinessInList(allKnownBusinesses, [
+            winningPlate.merchant_id,
+            targetSlug
+          ]);
+          if (resolvedFromPlate) {
+            applyDestinationPriority(resolvedFromPlate, winningPlate.id || cleanCode);
             return;
           }
         }
 
-        // Resolução automática para códigos numéricos padrões (001 -> sbk-barbershop, 002 -> mrnavalha)
+        // Resolução automática para códigos legados (001 -> sbk-barbershop, 002 -> mrnavalha)
         if (isPureNumericOrLegacyPlate) {
-          if (isSamePlateCode(cleanCode, '001')) {
-            redirectToSlug('sbk-barbershop', '001');
-            return;
-          }
-          if (isSamePlateCode(cleanCode, '002')) {
-            redirectToSlug('mrnavalha', '002');
-            return;
+          const legacySlug = isSamePlateCode(cleanCode, '001')
+            ? 'sbk-barbershop'
+            : isSamePlateCode(cleanCode, '002')
+            ? 'mrnavalha'
+            : null;
+          if (legacySlug) {
+            const legacyBiz = findBusinessInList(allKnownBusinesses, [legacySlug]);
+            if (legacyBiz) {
+              applyDestinationPriority(legacyBiz, cleanCode);
+              return;
+            }
           }
         }
 
         if (!isCancelled) {
           setNotFoundCode(rawCode);
+          setResolving(false);
         }
       } catch (err) {
         console.warn('[NfcRedirectPage resolution notice]:', err);
         if (!isCancelled) {
           setNotFoundCode(rawCode);
+          setResolving(false);
         }
       }
     };
 
-    executeInstantRedirect();
+    resolveDynamicQrRoute();
 
     return () => {
       isCancelled = true;
     };
-  }, [propPlateId, onPlateResolved]);
+  }, [propPlateId]);
 
-  // Exibe erro 404 limpo apenas se o código/slug realmente não existir
+  // Prioridade 3: Renderiza diretamente a página pública de avaliação em /qr/[code]
+  if (resolvedBusiness) {
+    return (
+      <PublicReviewPage
+        key={resolvedBusiness.id}
+        slug={resolvedBusiness.slug}
+        businessOverride={resolvedBusiness}
+        isCustomDomain={false}
+        onBackToApp={undefined}
+      />
+    );
+  }
+
+  // Erro 404 limpo apenas se o código/slug realmente não existir
   if (notFoundCode) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center py-8 px-4 sm:px-6 font-sans">
@@ -213,6 +298,24 @@ export const NfcRedirectPage: React.FC<NfcRedirectPageProps> = ({
               </code>
               . Verifique se o QR Code ou link está correto.
             </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Skeleton subtil enquanto consulta o destino atualizado no Supabase
+  if (resolving) {
+    return (
+      <div className="min-h-screen bg-gradient-to-b from-slate-100/70 via-white to-slate-50 flex flex-col justify-center items-center py-8 px-4 sm:px-6 font-sans">
+        <div className="max-w-md w-full bg-white rounded-3xl shadow-xl shadow-slate-200/60 border border-slate-100 p-8 space-y-6 animate-pulse">
+          <div className="w-20 h-20 bg-slate-200 rounded-2xl mx-auto" />
+          <div className="h-6 bg-slate-200 rounded-xl w-3/4 mx-auto" />
+          <div className="h-4 bg-slate-100 rounded-lg w-1/2 mx-auto" />
+          <div className="pt-6 border-t border-slate-100 flex justify-center gap-3">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="w-10 h-10 bg-slate-200 rounded-full" />
+            ))}
           </div>
         </div>
       </div>

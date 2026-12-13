@@ -15,8 +15,8 @@ import {
   CouponAccessType,
   SubscriptionStatus
 } from '../types/index.ts';
-import { supabase, uploadBusinessLogo } from './supabase.ts';
-import { slugify, normalizeCustomDomain } from './urlHelper.ts';
+import { supabase, uploadImageToStorage } from './supabase.ts';
+import { slugify, normalizeCustomDomain, normalizeRedirectUrl } from './urlHelper.ts';
 import { fetchGlobalCloudData, pushGlobalCloudData } from './cloudSync.ts';
 import {
   REGISTERED_BUSINESSES as INITIAL_BIZ,
@@ -167,6 +167,10 @@ function mergeBusinessLists(...lists: Business[][]): Business[] {
             winner.customDomain !== undefined
               ? normalizeCustomDomain(winner.customDomain) || undefined
               : normalizeCustomDomain(loser.customDomain) || undefined,
+          customRedirectUrl:
+            winner.customRedirectUrl !== undefined
+              ? normalizeRedirectUrl(winner.customRedirectUrl).normalized || undefined
+              : normalizeRedirectUrl(loser.customRedirectUrl).normalized || undefined,
           logoUrl: winner.logoUrl || loser.logoUrl || '',
           googleReviewUrl: winner.googleReviewUrl || loser.googleReviewUrl || '',
           phone: winner.phone || loser.phone || '',
@@ -241,9 +245,16 @@ export function notifyDataChanged() {
 // ==========================================
 // IMAGE UPLOAD SERVICE (SUPABASE STORAGE ONLY)
 // ==========================================
-export async function uploadImage(file: File, businessId?: string): Promise<string> {
-  const currentMerchantId = businessId || 'biz';
-  const publicUrl = await uploadBusinessLogo(file, currentMerchantId);
+export async function uploadImage(
+  file: File,
+  businessId?: string,
+  businessSlug?: string
+): Promise<string> {
+  const publicUrl = await uploadImageToStorage(file, 'logos', {
+    businessSlug: businessSlug || businessId || 'merchant',
+    maxWidth: 600,
+    quality: 0.82
+  });
 
   if (businessId && businessId !== 'biz' && businessId !== 'new_biz') {
     try {
@@ -258,13 +269,15 @@ export async function uploadImage(file: File, businessId?: string): Promise<stri
 // ==========================================
 // BUSINESSES / MERCHANTS SERVICE
 // ==========================================
-function mapBusinessRow(row: any): Business {
+export function mapBusinessRow(row: any): Business {
   const cleanDomain = normalizeCustomDomain(row.custom_domain || row.customDomain);
+  const cleanRedirect = normalizeRedirectUrl(row.custom_redirect_url || row.customRedirectUrl);
   return {
     id: String(row.id || ''),
     name: String(row.name || row.business_name || row.title || ''),
     slug: String(row.slug || normalizeKey(row.name || String(row.id || ''))),
     customDomain: cleanDomain || undefined,
+    customRedirectUrl: cleanRedirect.valid && cleanRedirect.normalized ? cleanRedirect.normalized : undefined,
     category: row.category || 'Comércio & Serviços',
     address: row.address || '',
     phone: row.phone || row.whatsapp || '',
@@ -865,12 +878,15 @@ export async function addBusiness(data: Omit<Business, 'id' | 'createdAt' | 'upd
       : `owner_${uniqueSlug}_${Date.now().toString(36).slice(-4)}`;
 
   const cleanCustomDomain = normalizeCustomDomain(data.customDomain);
+  const cleanRedirectCheck = normalizeRedirectUrl(data.customRedirectUrl);
+  const cleanCustomRedirectUrl = cleanRedirectCheck.valid ? cleanRedirectCheck.normalized : '';
 
   const newBiz: Business = {
     ...data,
     id,
     slug: uniqueSlug,
     customDomain: cleanCustomDomain || undefined,
+    customRedirectUrl: cleanCustomRedirectUrl || undefined,
     category: data.category || 'Comércio & Serviços',
     phone: data.phone || '',
     email: data.email || `${uniqueSlug}@reputaflow.com`,
@@ -1016,6 +1032,7 @@ export async function addBusiness(data: Omit<Business, 'id' | 'createdAt' | 'upd
     name: newBiz.name,
     slug: newBiz.slug,
     custom_domain: cleanCustomDomain || null,
+    custom_redirect_url: cleanCustomRedirectUrl || null,
     category: newBiz.category,
     address: newBiz.address || '',
     phone: newBiz.phone || '',
@@ -1081,6 +1098,13 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
   if (data.customDomain !== undefined) {
     const cleanDomain = normalizeCustomDomain(data.customDomain);
     dbUpdates.custom_domain = cleanDomain || null;
+  }
+  if (data.customRedirectUrl !== undefined) {
+    const redirCheck = normalizeRedirectUrl(data.customRedirectUrl);
+    if (!redirCheck.valid) {
+      throw new Error(redirCheck.error || 'URL de redirecionamento inválido.');
+    }
+    dbUpdates.custom_redirect_url = redirCheck.normalized || null;
   }
   if (data.recoveryCouponEnabled !== undefined) {
     dbUpdates.recovery_coupon_enabled = Boolean(data.recoveryCouponEnabled);
@@ -1181,6 +1205,10 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
     data.customDomain !== undefined
       ? normalizeCustomDomain(data.customDomain) || undefined
       : undefined;
+  const normalizedCustomRedirectForState =
+    data.customRedirectUrl !== undefined
+      ? normalizeRedirectUrl(data.customRedirectUrl).normalized || undefined
+      : undefined;
 
   let updatedRecord: Business | null = null;
   runtimeBusinesses = currentAll.map((b) => {
@@ -1193,6 +1221,8 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
         slug: cleanSlug || b.slug,
         customDomain:
           data.customDomain !== undefined ? normalizedCustomDomainForState : b.customDomain,
+        customRedirectUrl:
+          data.customRedirectUrl !== undefined ? normalizedCustomRedirectForState : b.customRedirectUrl,
         ownerId: b.ownerId,
         status: safeStatus,
         createdAt: b.createdAt,
@@ -1212,6 +1242,8 @@ export async function updateBusiness(id: string, data: Partial<Business>): Promi
       slug: cleanSlug || existing.slug,
       customDomain:
         data.customDomain !== undefined ? normalizedCustomDomainForState : existing.customDomain,
+      customRedirectUrl:
+        data.customRedirectUrl !== undefined ? normalizedCustomRedirectForState : existing.customRedirectUrl,
       status: safeStatus,
       updatedAt: now
     };
@@ -2698,10 +2730,12 @@ export async function setBusinessTemplateAccess(
 // PLATFORM SETTINGS
 // ==========================================
 const PLATFORM_SETTINGS_STORAGE_KEY = 'reputaflow_platform_settings_v1';
+export const PLATFORM_SETTINGS_EVENT = 'reputaflow_platform_settings_updated';
 
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   id: 'default',
   platformName: 'GlowfyHub',
+  platformLogoUrl: null,
   supportEmail: 'suporte@glowfyhub.com',
   supportWhatsapp: '+351 937 472 634',
   defaultGoogleReviewInstructions:
@@ -2709,32 +2743,203 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   allowPublicRegistration: false
 };
 
+/**
+ * Ensures platform_logo_url is NEVER a Base64 data URI — only short HTTP(S) URLs or null.
+ */
+export function sanitizePlatformLogoUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^data:/i.test(trimmed)) {
+    console.warn('[PlatformSettings] Base64 data URI bloqueado para platform_logo_url.');
+    return null;
+  }
+  if (!/^https?:\/\//i.test(trimmed) && !trimmed.startsWith('/')) {
+    return null;
+  }
+  return trimmed;
+}
+
+function broadcastPlatformSettings(settings: PlatformSettings): void {
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent(PLATFORM_SETTINGS_EVENT, { detail: settings }));
+    } catch {}
+  }
+}
+
+function writePlatformSettingsCache(settings: PlatformSettings): void {
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(PLATFORM_SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch {}
+  }
+}
+
 export function getPlatformSettingsSync(): PlatformSettings {
   if (typeof window !== 'undefined') {
     try {
       const raw = localStorage.getItem(PLATFORM_SETTINGS_STORAGE_KEY);
       if (raw) {
-        return { ...DEFAULT_PLATFORM_SETTINGS, ...JSON.parse(raw) };
+        const parsed = JSON.parse(raw);
+        return {
+          ...DEFAULT_PLATFORM_SETTINGS,
+          ...parsed,
+          id: 'default',
+          platformLogoUrl: sanitizePlatformLogoUrl(parsed.platformLogoUrl ?? parsed.platform_logo_url)
+        };
       }
     } catch {}
   }
   return DEFAULT_PLATFORM_SETTINGS;
 }
 
+function mapPlatformSettingsRow(row: any, fallback: PlatformSettings): PlatformSettings {
+  return {
+    ...fallback,
+    id: String(row?.id || 'default'),
+    platformName: row?.platform_name ?? row?.platformName ?? fallback.platformName,
+    platformLogoUrl: sanitizePlatformLogoUrl(
+      row?.platform_logo_url !== undefined ? row.platform_logo_url : row?.platformLogoUrl ?? fallback.platformLogoUrl
+    ),
+    supportEmail: row?.support_email ?? row?.supportEmail ?? fallback.supportEmail,
+    supportWhatsapp: row?.support_whatsapp ?? row?.supportWhatsapp ?? fallback.supportWhatsapp,
+    defaultGoogleReviewInstructions:
+      row?.default_google_review_instructions ??
+      row?.defaultGoogleReviewInstructions ??
+      fallback.defaultGoogleReviewInstructions,
+    allowPublicRegistration:
+      typeof row?.allow_public_registration === 'boolean'
+        ? row.allow_public_registration
+        : fallback.allowPublicRegistration
+  };
+}
+
 export async function getPlatformSettings(): Promise<PlatformSettings> {
-  return getPlatformSettingsSync();
+  const local = getPlatformSettingsSync();
+  try {
+    const { data, error } = await supabase
+      .from('platform_settings')
+      .select('*')
+      .eq('id', 'default')
+      .maybeSingle();
+
+    if (!error && data) {
+      const merged = mapPlatformSettingsRow(data, local);
+      writePlatformSettingsCache(merged);
+      return merged;
+    }
+
+    if (error && !['PGRST205', '42P01', 'PGRST116'].includes(String(error.code || ''))) {
+      console.warn('[getPlatformSettings] Supabase notice:', error.message);
+    }
+  } catch (err) {
+    console.warn('[getPlatformSettings] Fallback to local cache:', err);
+  }
+  return local;
+}
+
+async function upsertPlatformSettingsRow(
+  payload: Record<string, any>
+): Promise<{ savedToSupabase: boolean; missingTable: boolean; errorMessage?: string }> {
+  const candidatePayload: Record<string, any> = { ...payload };
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const { error } = await supabase
+      .from('platform_settings')
+      .upsert(candidatePayload, { onConflict: 'id' });
+
+    if (!error) {
+      return { savedToSupabase: true, missingTable: false };
+    }
+
+    const code = String(error.code || '');
+    const msg = String(error.message || '');
+
+    if (code === 'PGRST205' || code === '42P01' || msg.includes('Could not find the table')) {
+      console.warn('[PlatformSettings] Tabela public.platform_settings ainda não existe no Supabase.');
+      return { savedToSupabase: false, missingTable: true, errorMessage: msg };
+    }
+
+    // Adaptively strip unknown column if schema only has subset of columns (e.g. only id + platform_logo_url)
+    const missingColMatch =
+      msg.match(/Could not find the '([^']+)' column/i) ||
+      msg.match(/column "([^"]+)" of relation/i);
+    if (missingColMatch && missingColMatch[1] && missingColMatch[1] in candidatePayload) {
+      delete candidatePayload[missingColMatch[1]];
+      continue;
+    }
+
+    return { savedToSupabase: false, missingTable: false, errorMessage: msg };
+  }
+
+  return { savedToSupabase: false, missingTable: false };
 }
 
 export async function savePlatformSettings(settings: Partial<PlatformSettings>): Promise<PlatformSettings> {
-  const merged: PlatformSettings = {
-    ...getPlatformSettingsSync(),
-    ...settings
-  };
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(PLATFORM_SETTINGS_STORAGE_KEY, JSON.stringify(merged));
-    } catch {}
+  const current = getPlatformSettingsSync();
+  const nextLogoUrl =
+    settings.platformLogoUrl !== undefined
+      ? sanitizePlatformLogoUrl(settings.platformLogoUrl)
+      : sanitizePlatformLogoUrl(current.platformLogoUrl);
+
+  if (settings.platformLogoUrl && /^data:/i.test(settings.platformLogoUrl.trim())) {
+    throw new Error('Não é permitido guardar imagens em Base64. Utilize o envio via Supabase Storage.');
   }
+
+  const merged: PlatformSettings = {
+    ...current,
+    ...settings,
+    id: 'default',
+    platformLogoUrl: nextLogoUrl
+  };
+
+  writePlatformSettingsCache(merged);
+  broadcastPlatformSettings(merged);
+
+  await upsertPlatformSettingsRow({
+    id: 'default',
+    platform_logo_url: merged.platformLogoUrl,
+    platform_name: merged.platformName,
+    support_email: merged.supportEmail,
+    support_whatsapp: merged.supportWhatsapp || null,
+    default_google_review_instructions: merged.defaultGoogleReviewInstructions,
+    updated_at: new Date().toISOString()
+  });
+
   notifyDataChanged();
   return merged;
 }
+
+export async function savePlatformLogoUrl(
+  logoUrl: string | null
+): Promise<{ settings: PlatformSettings; savedToSupabase: boolean; missingTable: boolean }> {
+  if (logoUrl && /^data:/i.test(logoUrl.trim())) {
+    throw new Error('É proibido guardar imagens em Base64 na base de dados.');
+  }
+
+  const sanitized = sanitizePlatformLogoUrl(logoUrl);
+  const current = getPlatformSettingsSync();
+  const merged: PlatformSettings = {
+    ...current,
+    id: 'default',
+    platformLogoUrl: sanitized
+  };
+
+  writePlatformSettingsCache(merged);
+  broadcastPlatformSettings(merged);
+
+  const dbResult = await upsertPlatformSettingsRow({
+    id: 'default',
+    platform_logo_url: sanitized,
+    updated_at: new Date().toISOString()
+  });
+
+  notifyDataChanged();
+  return {
+    settings: merged,
+    savedToSupabase: dbResult.savedToSupabase,
+    missingTable: dbResult.missingTable
+  };
+}
+

@@ -46,6 +46,7 @@ export interface Business {
   name: string;
   slug: string;
   customDomain?: string;
+  customRedirectUrl?: string;
   category?: string;
   logoUrl?: string;
   bannerUrl?: string;
@@ -182,6 +183,7 @@ export interface Plan {
 export interface PlatformSettings {
   id: string;
   platformName: string;
+  platformLogoUrl?: string | null;
   supportEmail: string;
   supportWhatsapp?: string;
   defaultGoogleReviewInstructions: string;

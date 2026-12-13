@@ -31,18 +31,21 @@ import {
   Image as ImageIcon,
   Eye,
   LayoutGrid,
-  Smartphone
+  Smartphone,
+  ShieldCheck,
+  ArrowUpRight,
+  RotateCcw
 } from 'lucide-react';
 import { Business, CouponBannerType, CouponTemplate } from '../../types';
 import { NfcPlate } from '../../types/nfc';
-import { updateBusiness, uploadImage } from '../../lib/dbService';
-import { supabase, uploadBusinessLogo, uploadToSupabaseStorage } from '../../lib/supabase';
+import { updateBusiness } from '../../lib/dbService';
+import { supabase, uploadImageToStorage } from '../../lib/supabase';
 import {
-  getMerchantReviewUrl,
   getNfcRedirectUrl,
   normalizeGoogleReviewUrl,
+  normalizeRedirectUrl,
+  resolveDynamicQrDestination,
   convertGoogleMapsToReviewUrl,
-  extractGooglePlaceId,
   slugify,
   GoogleReviewUrlNormalization
 } from '../../lib/urlHelper';
@@ -72,6 +75,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
   const [address, setAddress] = useState(business.address);
   const [logoUrl, setLogoUrl] = useState(business.logoUrl || '');
   const [googleReviewUrl, setGoogleReviewUrl] = useState(business.googleReviewUrl || '');
+  const [customRedirectUrl, setCustomRedirectUrl] = useState(business.customRedirectUrl || '');
   const [currency, setCurrency] = useState<'EUR' | 'BRL'>(business.currency || 'EUR');
 
   // Campanha de Recuperação (Cupão de Desculpas 1-3 estrelas)
@@ -119,6 +123,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
       setAddress(business.address);
       setLogoUrl(business.logoUrl || '');
       setGoogleReviewUrl(business.googleReviewUrl || '');
+      setCustomRedirectUrl(business.customRedirectUrl || '');
       setCurrency(business.currency || 'EUR');
       setRecoveryCouponEnabled(Boolean(business.recoveryCouponEnabled));
       setRecoveryCouponTitle(business.recoveryCouponTitle ?? DEFAULT_RECOVERY_COUPON.title);
@@ -211,10 +216,6 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
 
   // Dynamic linked NFC / QR Plate state
   const [linkedPlate, setLinkedPlate] = useState<NfcPlate | null>(null);
-  const [loadingPlate, setLoadingPlate] = useState(true);
-  const [qrMode, setQrMode] = useState<'plate' | 'direct'>(() =>
-    business.customDomain ? 'direct' : 'direct'
-  );
 
   // Smart Google Link Converter states & handlers (Passo 1)
   const [convertingGoogleLink, setConvertingGoogleLink] = useState(false);
@@ -289,11 +290,14 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
   useEffect(() => {
     let isMounted = true;
     const fetchLinkedPlate = async () => {
-      setLoadingPlate(true);
       try {
         const plates = await getNfcPlates([business]);
         const found = plates.find((p) => {
+          if (p.status !== 'active') return false;
           if (p.merchant_id && (p.merchant_id === business.id || p.merchant_id === business.slug)) {
+            return true;
+          }
+          if (p.merchant_slug && business.slug && p.merchant_slug.toLowerCase() === business.slug.toLowerCase()) {
             return true;
           }
           if (p.redirect_url && business.slug && p.redirect_url.includes(business.slug)) {
@@ -303,11 +307,9 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
         });
         if (isMounted) {
           setLinkedPlate(found || null);
-          setLoadingPlate(false);
         }
       } catch (err) {
         console.warn('Error fetching linked NFC plate:', err);
-        if (isMounted) setLoadingPlate(false);
       }
     };
 
@@ -318,9 +320,17 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
   }, [business.id, business.slug]);
 
   const activeMerchantSlug = slugify(slug) || business.slug || business.id;
-  const publicReviewUrl = getMerchantReviewUrl({ ...business, slug: activeMerchantSlug });
-  const plateQrUrl = getNfcRedirectUrl(activeMerchantSlug);
-  const currentQrUrl = qrMode === 'plate' ? plateQrUrl : publicReviewUrl;
+  // REGRA DE OURO: O QR Code gerado aponta SEMPRE para a rota dinâmica fixa /qr/[code]
+  const fixedQrCodeId = linkedPlate?.id || activeMerchantSlug;
+  const currentQrUrl = getNfcRedirectUrl(fixedQrCodeId);
+  const activeQrDestination = resolveDynamicQrDestination(
+    {
+      ...business,
+      slug: activeMerchantSlug,
+      customRedirectUrl: customRedirectUrl.trim() || undefined
+    },
+    fixedQrCodeId
+  );
 
   const handleLogoFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -330,8 +340,11 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
     setLogoFeedback(null);
 
     try {
-      // Modular resilient upload helper (Supabase Storage -> Server API /api/upload -> Optimized Base64)
-      const publicUrl = await uploadBusinessLogo(file, business.id);
+      const publicUrl = await uploadImageToStorage(file, 'logos', {
+        businessSlug: activeMerchantSlug,
+        maxWidth: 600,
+        quality: 0.82
+      });
 
       if (!publicUrl) {
         throw new Error('Não foi possível obter o endereço da imagem enviada.');
@@ -379,7 +392,11 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
     setCampaignFeedback(null);
 
     try {
-      const publicUrl = await uploadToSupabaseStorage(file, 'recovery_banners');
+      const publicUrl = await uploadImageToStorage(file, 'recovery_banners', {
+        businessSlug: activeMerchantSlug,
+        maxWidth: 1200,
+        quality: 0.82
+      });
       if (!publicUrl) {
         throw new Error('Não foi possível obter o endereço da imagem enviada.');
       }
@@ -636,6 +653,14 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
         }
       }
 
+      // Validação do URL de Redirecionamento Personalizado (`custom_redirect_url`)
+      const redirectValidation = normalizeRedirectUrl(customRedirectUrl);
+      if (!redirectValidation.valid) {
+        setSaveError(redirectValidation.error || 'URL de destino / redirecionamento inválido.');
+        setSaving(false);
+        return;
+      }
+
       // PASSO 1: BLINDAGEM DO PAYLOAD DE UPDATE
       // Inclui explicitamente name e slug e nunca envia id, tenant_id ou created_at
       const safeDays = Math.max(1, Math.min(365, Number(recoveryCouponValidityDays) || 30));
@@ -648,6 +673,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
         address: (address || '').trim(),
         logoUrl: (logoUrl || '').trim() || undefined,
         googleReviewUrl: normalizedGoogleUrl || undefined,
+        customRedirectUrl: redirectValidation.normalized,
         currency,
         status: business.status || 'active',
         recoveryCouponEnabled,
@@ -666,6 +692,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
       setName(cleanName);
       setSlug(cleanSlug);
       setGoogleReviewUrl(normalizedGoogleUrl);
+      setCustomRedirectUrl(redirectValidation.normalized);
       setSavedSuccess(true);
       setToastMessage('Alterações guardadas com sucesso!');
       setTimeout(() => setToastMessage(null), 5000);
@@ -685,6 +712,7 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
         id: business.id,
         name: cleanName,
         slug: cleanSlug,
+        customRedirectUrl: redirectValidation.normalized || undefined,
         ownerId: business.ownerId,
         status: business.status || 'active',
         createdAt: business.createdAt,
@@ -765,8 +793,8 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
         ctx.textAlign = 'center';
         ctx.fillText(name || business.name, canvas.width / 2, 55);
 
-        // Subtitle or Plate Badge
-        if (linkedPlate && qrMode === 'plate') {
+        // Subtitle or Plate Badge (SEMPRE QR Dinâmico Fixo /qr/[code])
+        if (linkedPlate) {
           ctx.fillStyle = '#4F46E5';
           ctx.font = 'bold 13px sans-serif';
           ctx.fillText(`PLACA FÍSICA OFICIAL #${linkedPlate.id}`, canvas.width / 2, 82);
@@ -803,9 +831,9 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
         // Download PNG
         const pngFile = canvas.toDataURL('image/png');
         const downloadLink = document.createElement('a');
-        downloadLink.download = linkedPlate && qrMode === 'plate'
+        downloadLink.download = linkedPlate
           ? `placa-oficial-${activeMerchantSlug}-${linkedPlate.id}.png`
-          : `qrcode-avaliacao-${activeMerchantSlug}.png`;
+          : `qrcode-dinamico-${activeMerchantSlug}.png`;
         downloadLink.href = pngFile;
         downloadLink.click();
       }
@@ -1200,6 +1228,42 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
                 </div>
               </div>
 
+              {/* URL de Destino / Redirecionamento Personalizado do QR Code */}
+              <div className="space-y-2.5 pt-4 border-t border-slate-100">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-bold text-slate-700">
+                    URL de Destino / Redirecionamento Personalizado{' '}
+                    <span className="font-normal text-slate-400">(opcional)</span>
+                  </label>
+                  {customRedirectUrl.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomRedirectUrl('');
+                        if (saveError) setSaveError(null);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-rose-600 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Limpar</span>
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={customRedirectUrl}
+                  onChange={(e) => {
+                    setCustomRedirectUrl(e.target.value);
+                    if (saveError) setSaveError(null);
+                  }}
+                  placeholder="Ex: https://avalie.misternavalha.com ou qualquer link externo"
+                  className="w-full text-xs p-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none font-mono"
+                />
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Altere o destino desta placa quando quiser sem mudar o QR Code impresso. Se vazio, usa o domínio próprio da loja ou a página padrão de avaliação.
+                </p>
+              </div>
+
               <div className="pt-4 flex justify-end">
                 <button
                   type="submit"
@@ -1271,58 +1335,56 @@ export const MerchantSettings: React.FC<MerchantSettingsProps> = ({
               </p>
             </div>
 
-            {/* Autonomous Merchant QR Badge & Switcher */}
+            {/* Dynamic Fixed QR Badge (SEMPRE /qr/[code]) */}
             <div className="bg-indigo-50/80 border border-indigo-200/80 rounded-2xl p-3.5 text-left space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-600 text-white rounded-xl text-xs font-bold">
-                  <QrCode className="w-3.5 h-3.5" />
-                  <span>QR Oficial • /{activeMerchantSlug}</span>
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>
+                    {linkedPlate ? `Placa Dinâmica #${linkedPlate.id}` : `QR Dinâmico • /qr/${fixedQrCodeId}`}
+                  </span>
                 </div>
                 <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100/90 px-2 py-0.5 rounded-full">
-                  Ativo
+                  Imutável
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 leading-relaxed">
-                O seu estabelecimento possui um QR Code único e autónomo gerado automaticamente com base no seu slug.
+                O código impresso é fixo e nunca precisa de ser trocado — o destino pode ser alterado a qualquer momento no painel.
               </p>
-              <div className="flex gap-1.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setQrMode('direct')}
-                  className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
-                    qrMode === 'direct'
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {business.customDomain ? `Domínio (${business.customDomain})` : `Link Direto (?b=${activeMerchantSlug})`}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQrMode('plate')}
-                  className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
-                    qrMode === 'plate'
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  Rota QR (/qr/{activeMerchantSlug})
-                </button>
+            </div>
+
+            {/* QR Code Canvas (SEMPRE codificado com https://avalie.glowfh.com/qr/[code]) */}
+            <div className="space-y-2">
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 inline-block shadow-inner">
+                <QRCodeSVG
+                  id="establishment-qr-svg"
+                  value={currentQrUrl}
+                  size={180}
+                  level="H"
+                  includeMargin={true}
+                />
               </div>
+
+              {/* Legenda discreta informando para onde aponta atualmente */}
+              <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1 flex-wrap px-2">
+                <span className="font-semibold text-slate-600">Destino atual:</span>
+                <span
+                  className={`font-mono font-semibold truncate max-w-[220px] inline-flex items-center gap-0.5 ${
+                    activeQrDestination.mode === 'custom_redirect'
+                      ? 'text-indigo-600'
+                      : activeQrDestination.mode === 'custom_domain'
+                      ? 'text-emerald-700'
+                      : 'text-slate-700'
+                  }`}
+                  title={activeQrDestination.targetUrl}
+                >
+                  <ArrowUpRight className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{activeQrDestination.displayLabel}</span>
+                </span>
+              </p>
             </div>
 
-            {/* QR Code Canvas */}
-            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 inline-block shadow-inner">
-              <QRCodeSVG
-                id="establishment-qr-svg"
-                value={currentQrUrl}
-                size={180}
-                level="H"
-                includeMargin={true}
-              />
-            </div>
-
-            {/* URL string debug / verification badge */}
+            {/* Fixed Dynamic QR URL verification badge */}
             <div className="text-[10px] font-mono text-indigo-700 bg-indigo-50/70 border border-indigo-100 rounded-xl py-1.5 px-3 truncate max-w-full font-semibold select-all" title={currentQrUrl}>
               {currentQrUrl}
             </div>

@@ -268,6 +268,12 @@ export async function upsertBusinessSql(data: any) {
     name: String(data.name || existingMatch?.name || '').trim(),
     slug: slugToUse,
     customDomain: data.customDomain || data.custom_domain || existingMatch?.customDomain || null,
+    customRedirectUrl:
+      data.customRedirectUrl !== undefined
+        ? data.customRedirectUrl || null
+        : data.custom_redirect_url !== undefined
+        ? data.custom_redirect_url || null
+        : existingMatch?.customRedirectUrl || null,
     category: data.category || existingMatch?.category || 'Comércio & Serviços',
     logoUrl: data.logoUrl || data.logo_url || existingMatch?.logoUrl || null,
     phone: data.phone || existingMatch?.phone || '',
