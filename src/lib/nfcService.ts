@@ -1,10 +1,24 @@
 import { supabase } from './supabase';
-import { NfcPlate, CreateNfcBatchOptions } from '../types/nfc';
+import {
+  NfcPlate,
+  CreateNfcBatchOptions,
+  CreateCustomMerchantPlatesOptions
+} from '../types/nfc';
 import { Business } from '../types';
-import { extractSlugFromUrl, isSamePlateCode, findBestMatchingPlate } from './urlHelper';
+import {
+  extractSlugFromUrl,
+  isNumericPlateCode,
+  isSamePlateCode,
+  findBestMatchingPlate,
+  slugify
+} from './urlHelper';
 import { fetchGlobalCloudData, pushGlobalCloudData } from './cloudSync';
 import { getLocalBusinesses, normalizeKey } from './dbService';
-export type { NfcPlate, CreateNfcBatchOptions } from '../types/nfc';
+export type {
+  NfcPlate,
+  CreateNfcBatchOptions,
+  CreateCustomMerchantPlatesOptions
+} from '../types/nfc';
 
 const NFC_STORAGE_KEY = 'reputaflow_nfc_plates_cache';
 
@@ -61,10 +75,12 @@ export const INITIAL_NFC_PLATES: NfcPlate[] = [
 ];
 
 /**
- * Extracts numeric value from a plate ID (e.g. "QRC0005" -> 5, "#005" -> 5, "005" -> 5)
+ * Extracts numeric value ONLY from pure numeric or legacy numbered plate IDs
+ * (e.g. "QRC0005" -> 5, "#005" -> 5, "005" -> 5).
+ * Returns 0 for custom slug plates like "thesixbarber" or "thesixbarber-01".
  */
 export function extractPlateNumber(idOrCode: string): number {
-  if (!idOrCode) return 0;
+  if (!idOrCode || !isNumericPlateCode(idOrCode)) return 0;
   const digits = String(idOrCode).replace(/\D/g, '');
   if (!digits) return 0;
   const num = parseInt(digits, 10);
@@ -72,28 +88,100 @@ export function extractPlateNumber(idOrCode: string): number {
 }
 
 /**
- * Enforces:
- * 1) Only numbered plates (001, 002, 003...) are kept in the plates list (no duplicate slug cards).
- * 2) Plates pointing to a deleted business are reset to inactive.
- * 3) Strictly AT MOST ONE plate per business (if a merchant is linked to 2 plates, only 1 stays active and the duplicate is reset to inactive).
+ * Deterministic generator for custom merchant plate codes.
+ * - If quantity === 1 and no plate exists for baseSlug yet: returns [baseSlug] (e.g. ['thesixbarber']).
+ * - If quantity > 1 or any plate for baseSlug already exists: returns sequential
+ *   ['thesixbarber-01', 'thesixbarber-02', ...] starting after the highest existing suffix,
+ *   never colliding with any existing plate code (case-insensitive).
+ */
+export function computeNextCustomPlateCodes(
+  basePrefixRaw: string,
+  quantity: number,
+  existingIds: string[]
+): string[] {
+  const baseSlug = slugify(basePrefixRaw);
+  const safeQty = Math.max(0, Math.floor(quantity || 0));
+  if (!baseSlug || safeQty < 1) return [];
+
+  const existingLower = new Set<string>(
+    existingIds.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean)
+  );
+
+  const escapedBase = baseSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const suffixRegex = new RegExp(`^${escapedBase}-(\\d+)$`, 'i');
+
+  const hasExactBase = existingLower.has(baseSlug);
+  let highestSuffix = 0;
+  for (const id of existingLower) {
+    const match = id.match(suffixRegex);
+    if (match && match[1]) {
+      const n = parseInt(match[1], 10);
+      if (!isNaN(n) && n > highestSuffix) {
+        highestSuffix = n;
+      }
+    }
+  }
+
+  const hasAnyExistingForSlug = hasExactBase || highestSuffix > 0;
+
+  if (safeQty === 1 && !hasAnyExistingForSlug) {
+    return [baseSlug];
+  }
+
+  const generated: string[] = [];
+  let counter = highestSuffix + 1;
+  while (generated.length < safeQty) {
+    const candidate = `${baseSlug}-${String(counter).padStart(2, '0')}`;
+    if (!existingLower.has(candidate)) {
+      generated.push(candidate);
+      existingLower.add(candidate);
+    }
+    counter++;
+  }
+
+  return generated;
+}
+
+function mergeKnownBusinesses(businesses: Business[] = []): Business[] {
+  const localBiz = getLocalBusinesses();
+  if (!businesses.length) return localBiz;
+  const map = new Map<string, Business>();
+  for (const b of localBiz) {
+    if (b?.id) map.set(b.id, b);
+  }
+  for (const b of businesses) {
+    if (b?.id) map.set(b.id, b);
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Deduplicates and sanitizes BOTH numeric stock plates ('001', '002', '003'...)
+ * AND custom merchant slug plates ('thesixbarber', 'thesixbarber-01', ...).
+ * - Never alters existing numeric codes ('001', '002', '003').
+ * - Allows a merchant to own multiple active plates simultaneously.
+ * - Resets plates pointing to deleted businesses back to inactive when the full business list is known.
  */
 function deduplicateAndSanitizePlates(
   plates: NfcPlate[],
   businesses: Business[] = []
 ): NfcPlate[] {
-  const allBiz = businesses.length > 0 ? businesses : getLocalBusinesses();
-  const byNumber = new Map<number, NfcPlate>();
+  const allBiz = mergeKnownBusinesses(businesses);
+  const byKey = new Map<string, NfcPlate>();
 
   for (const raw of plates) {
     if (!raw || !raw.id) continue;
-    const num = extractPlateNumber(raw.id);
-    // Skip non-numeric slug entries so they never duplicate numbered plates
-    if (num <= 0) continue;
+    const rawTrimmed = String(raw.id).trim();
+    if (!rawTrimmed) continue;
 
-    const canonicalId = String(num).padStart(3, '0');
+    const isNumeric = isNumericPlateCode(rawTrimmed);
+    const num = isNumeric ? extractPlateNumber(rawTrimmed) : 0;
+    const canonicalId = isNumeric && num > 0 ? String(num).padStart(3, '0') : rawTrimmed.toLowerCase();
+    const dedupeKey = isNumeric && num > 0 ? `num:${num}` : `slug:${canonicalId}`;
+
     const mapped = mapNfcRow({ ...raw, id: canonicalId }, allBiz);
 
-    // Check if the merchant actually exists in active businesses (not deleted)
+    // Check if the merchant exists in known businesses
     const matchedBiz = allBiz.find(
       (b) =>
         (mapped.merchant_id && b.id === mapped.merchant_id) ||
@@ -101,24 +189,35 @@ function deduplicateAndSanitizePlates(
         (mapped.merchant_name && normalizeKey(b.name) === normalizeKey(mapped.merchant_name))
     );
 
-    // Legacy seed cleanup: Mr. Navalha belongs only on #002 unless explicitly relinked later
-    const isLegacyMrNavalhaOnWrongPlate =
+    // Legacy seed cleanup only for numeric plates: Mr. Navalha legacy seed belonged to #002
+    const isLegacyMrNavalhaOnWrongNumericPlate =
+      isNumeric &&
       num !== 2 &&
-      (mapped.merchant_id === 'biz_mrnavalha' || mapped.merchant_slug === 'mrnavalha');
+      mapped.merchant_id === 'biz_mrnavalha' &&
+      !mapped.updated_at;
 
     let cleaned: NfcPlate;
-    if (!matchedBiz || isLegacyMrNavalhaOnWrongPlate) {
-      cleaned = {
-        ...mapped,
-        id: canonicalId,
-        status: 'inactive',
-        merchant_id: null,
-        redirect_url: null,
-        merchant_name: undefined,
-        merchant_slug: undefined,
-        merchant_logo_url: undefined
-      };
-    } else {
+    if (allBiz.length > 0 && (!matchedBiz || isLegacyMrNavalhaOnWrongNumericPlate)) {
+      // Only reset to inactive if plate was bound to a deleted merchant
+      const hadBinding = Boolean(mapped.merchant_id || mapped.merchant_slug || mapped.redirect_url);
+      if (hadBinding && !matchedBiz) {
+        cleaned = {
+          ...mapped,
+          id: canonicalId,
+          status: 'inactive',
+          merchant_id: null,
+          redirect_url: null,
+          merchant_name: undefined,
+          merchant_slug: undefined,
+          merchant_logo_url: undefined
+        };
+      } else {
+        cleaned = {
+          ...mapped,
+          id: canonicalId
+        };
+      }
+    } else if (matchedBiz) {
       cleaned = {
         ...mapped,
         id: canonicalId,
@@ -129,11 +228,16 @@ function deduplicateAndSanitizePlates(
         merchant_logo_url: mapped.status === 'active' ? matchedBiz.logoUrl || undefined : undefined,
         redirect_url: mapped.status === 'active' ? `/r/${encodeURIComponent(matchedBiz.slug)}` : null
       };
+    } else {
+      cleaned = {
+        ...mapped,
+        id: canonicalId
+      };
     }
 
-    const existing = byNumber.get(num);
+    const existing = byKey.get(dedupeKey);
     if (!existing) {
-      byNumber.set(num, cleaned);
+      byKey.set(dedupeKey, cleaned);
     } else {
       const existingActive = existing.status === 'active' && Boolean(existing.merchant_id);
       const cleanedActive = cleaned.status === 'active' && Boolean(cleaned.merchant_id);
@@ -141,12 +245,12 @@ function deduplicateAndSanitizePlates(
       const cleanedTime = new Date(cleaned.updated_at || 0).getTime() || 0;
 
       if (cleanedActive && !existingActive) {
-        byNumber.set(num, {
+        byKey.set(dedupeKey, {
           ...cleaned,
           scan_count: Math.max(existing.scan_count || 0, cleaned.scan_count || 0)
         });
       } else if (cleanedActive && existingActive && cleanedTime >= existingTime) {
-        byNumber.set(num, {
+        byKey.set(dedupeKey, {
           ...cleaned,
           scan_count: Math.max(existing.scan_count || 0, cleaned.scan_count || 0)
         });
@@ -154,48 +258,15 @@ function deduplicateAndSanitizePlates(
     }
   }
 
-  // Sort numerically (001, 002, 003...)
-  const sorted = Array.from(byNumber.values()).sort(
-    (a, b) => extractPlateNumber(a.id) - extractPlateNumber(b.id)
-  );
-
-  // STRICT 1-PLATE-PER-MERCHANT PASS:
-  // If any merchant is active on more than 1 plate, keep only the single best plate and reset duplicates to inactive.
-  const winningPlateByMerchant = new Map<string, NfcPlate>();
-  for (const plate of sorted) {
-    if (plate.status === 'active' && (plate.merchant_slug || plate.merchant_id)) {
-      const mKey = normalizeKey(plate.merchant_slug || plate.merchant_id || '');
-      if (!mKey) continue;
-
-      const prevPlate = winningPlateByMerchant.get(mKey);
-      if (!prevPlate) {
-        winningPlateByMerchant.set(mKey, plate);
-      } else {
-        const prevTime = new Date(prevPlate.updated_at || 0).getTime() || 0;
-        const currTime = new Date(plate.updated_at || 0).getTime() || 0;
-        if (currTime > prevTime) {
-          // Current plate is newer; reset previous duplicate plate to inactive
-          prevPlate.status = 'inactive';
-          prevPlate.merchant_id = null;
-          prevPlate.redirect_url = null;
-          prevPlate.merchant_name = undefined;
-          prevPlate.merchant_slug = undefined;
-          prevPlate.merchant_logo_url = undefined;
-          winningPlateByMerchant.set(mKey, plate);
-        } else {
-          // Previous plate wins; reset current duplicate plate to inactive
-          plate.status = 'inactive';
-          plate.merchant_id = null;
-          plate.redirect_url = null;
-          plate.merchant_name = undefined;
-          plate.merchant_slug = undefined;
-          plate.merchant_logo_url = undefined;
-        }
-      }
-    }
-  }
-
-  return sorted;
+  // Sort: numeric plates (001, 002, 003...) first in numerical order, followed by custom slug plates in natural order
+  return Array.from(byKey.values()).sort((a, b) => {
+    const aNum = extractPlateNumber(a.id);
+    const bNum = extractPlateNumber(b.id);
+    if (aNum > 0 && bNum > 0) return aNum - bNum;
+    if (aNum > 0 && bNum === 0) return -1;
+    if (aNum === 0 && bNum > 0) return 1;
+    return a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' });
+  });
 }
 
 function getLocalNfcCache(): NfcPlate[] {
@@ -429,7 +500,7 @@ export async function getHighestExistingPlateNumber(currentPlates: NfcPlate[] = 
     }
   } catch {}
 
-  return Math.max(highest, 5);
+  return Math.max(highest, 0);
 }
 
 export async function getNfcPlateById(id: string): Promise<NfcPlate | null> {
@@ -438,6 +509,145 @@ export async function getNfcPlateById(id: string): Promise<NfcPlate | null> {
 
   const allPlates = await getNfcPlates();
   return findBestMatchingPlate(allPlates, cleanId);
+}
+
+/**
+ * MODE 1 — PERSONALIZED MERCHANT QR PLATES BATCH:
+ * Generates 1 to 20 active plates pre-linked to a specific merchant using its slug/prefix:
+ * - Quantity = 1 and no existing plate for that prefix -> `prefix` (e.g. `thesixbarber`)
+ * - Quantity > 1 or prefix already has plates -> `prefix-01`, `prefix-02`, ... (never duplicates)
+ */
+export async function createCustomMerchantPlatesBatch(
+  options: CreateCustomMerchantPlatesOptions
+): Promise<{
+  success: boolean;
+  createdCount: number;
+  codes: string[];
+  error?: string;
+}> {
+  const { businessId, businessSlug, businessName, businessLogoUrl, customPrefix, quantity } = options;
+
+  if (!businessId || !businessSlug) {
+    return {
+      success: false,
+      createdCount: 0,
+      codes: [],
+      error: 'Selecione um estabelecimento válido para gerar as placas.'
+    };
+  }
+
+  const cleanPrefix = slugify(customPrefix || businessSlug || businessName);
+  if (!cleanPrefix || cleanPrefix.length < 2) {
+    return {
+      success: false,
+      createdCount: 0,
+      codes: [],
+      error: 'O prefixo/slug deve ter pelo menos 2 caracteres (letras ou números).'
+    };
+  }
+
+  if (isNumericPlateCode(cleanPrefix)) {
+    return {
+      success: false,
+      createdCount: 0,
+      codes: [],
+      error: 'Para códigos puramente numéricos, utilize o modo "Stock Genérico (Numérico)".'
+    };
+  }
+
+  if (quantity < 1 || quantity > 20) {
+    return {
+      success: false,
+      createdCount: 0,
+      codes: [],
+      error: 'A quantidade no modo personalizado deve ser entre 1 e 20 placas.'
+    };
+  }
+
+  // Gather ALL existing plate IDs freshly from Supabase + cache so we NEVER duplicate
+  const existingPlates = await getNfcPlates();
+  const existingIds: string[] = existingPlates.map((p) => p.id);
+
+  try {
+    const { data: freshRows } = await supabase.from('nfc_plates').select('id');
+    if (Array.isArray(freshRows)) {
+      for (const row of freshRows) {
+        if (row?.id) existingIds.push(String(row.id));
+      }
+    }
+  } catch {}
+
+  const codesToCreate = computeNextCustomPlateCodes(cleanPrefix, quantity, existingIds);
+  if (codesToCreate.length === 0) {
+    return {
+      success: false,
+      createdCount: 0,
+      codes: [],
+      error: 'Não foi possível gerar códigos disponíveis para este prefixo.'
+    };
+  }
+
+  const now = new Date().toISOString();
+  const cleanRedirect = `/r/${encodeURIComponent(businessSlug)}`;
+
+  const newPlates: NfcPlate[] = codesToCreate.map((code) => ({
+    id: code,
+    status: 'active',
+    merchant_id: businessId,
+    redirect_url: cleanRedirect,
+    scan_count: 0,
+    created_at: now,
+    updated_at: now,
+    merchant_name: businessName,
+    merchant_slug: businessSlug,
+    merchant_logo_url: businessLogoUrl
+  }));
+
+  const supabaseRows = codesToCreate.map((code) => ({
+    id: code,
+    status: 'active',
+    merchant_id: businessId,
+    redirect_url: cleanRedirect,
+    scan_count: 0,
+    created_at: now,
+    updated_at: now
+  }));
+
+  // Persist to Supabase first (ignoreDuplicates protects any pre-existing code)
+  const { error: supaError } = await supabase.from('nfc_plates').upsert(supabaseRows, {
+    onConflict: 'id',
+    ignoreDuplicates: true
+  });
+
+  if (supaError) {
+    console.error('[createCustomMerchantPlatesBatch] Supabase insert error:', supaError);
+    return {
+      success: false,
+      createdCount: 0,
+      codes: [],
+      error: `Erro ao gravar placas no Supabase: ${supaError.message || 'tente novamente.'}`
+    };
+  }
+
+  const updatedLocal = deduplicateAndSanitizePlates(
+    [...existingPlates, ...newPlates],
+    getLocalBusinesses()
+  );
+  saveLocalNfcCache(updatedLocal);
+
+  await pushGlobalCloudData({
+    nfcPlates: updatedLocal
+  }).catch(() => {});
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('reputaflow_nfc_sync'));
+  }
+
+  return {
+    success: true,
+    createdCount: codesToCreate.length,
+    codes: codesToCreate
+  };
 }
 
 /**
@@ -549,7 +759,8 @@ export async function createNfcPlatesBatch(
 }
 
 /**
- * Links a plate to a merchant and enforces STRICTLY 1 PLATE PER MERCHANT (unlinks any previous plate of that merchant).
+ * Links a single plate (numeric '004' or custom slug 'thesixbarber-01') to a merchant
+ * without disturbing any other plates already belonging to that merchant.
  */
 export async function linkNfcPlate(
   id: string,
@@ -570,10 +781,11 @@ export async function linkNfcPlate(
     ? `/r/${encodeURIComponent(resolvedSlug)}`
     : (redirectUrl || '').trim() || `/r/${encodeURIComponent(String(merchantId))}`;
 
-  const num = extractPlateNumber(id);
-  const canonicalId = num > 0 ? String(num).padStart(3, '0') : id.trim();
+  const isNumeric = isNumericPlateCode(id);
+  const num = isNumeric ? extractPlateNumber(id) : 0;
+  const canonicalId = isNumeric && num > 0 ? String(num).padStart(3, '0') : id.trim().toLowerCase();
 
-  // 1. Update local cache: unlink any other plate previously assigned to this same merchant, then link target plate
+  // 1. Update ONLY the target plate in local cache (preserve all other plates for this merchant)
   const localCache = await getNfcPlates(allBiz);
   let matchedExact = false;
 
@@ -590,21 +802,6 @@ export async function linkNfcPlate(
         merchant_slug: resolvedSlug,
         merchant_name: selectedBiz?.name,
         merchant_logo_url: selectedBiz?.logoUrl,
-        updated_at: now
-      };
-    } else if (
-      (resolvedMerchantId && p.merchant_id === resolvedMerchantId) ||
-      (resolvedSlug && p.merchant_slug && p.merchant_slug.toLowerCase() === resolvedSlug.toLowerCase())
-    ) {
-      // Automatically unlink previous plate for this merchant (1 merchant = 1 plate)
-      localCache[i] = {
-        ...p,
-        status: 'inactive',
-        merchant_id: null,
-        redirect_url: null,
-        merchant_name: undefined,
-        merchant_slug: undefined,
-        merchant_logo_url: undefined,
         updated_at: now
       };
     }
@@ -649,33 +846,16 @@ export async function linkNfcPlate(
     });
   } catch {}
 
-  // 4. Persist to Supabase (unlinking any old plate for this merchant first, then upserting the single canonical plate ID)
-  const digits = canonicalId.replace(/\D/g, '').replace(/^0+/, '');
-  const legacyQrcId = digits ? `QRC${digits.padStart(4, '0')}` : '';
+  // 4. Persist to Supabase (ONLY update/upsert the target plate, preserving all other plates)
   const targetTenantId = resolvedMerchantId || resolvedSlug || null;
 
-  if (targetTenantId) {
-    try {
-      await supabase
-        .from('nfc_plates')
-        .update({ status: 'inactive', merchant_id: null, redirect_url: null, updated_at: now })
-        .eq('merchant_id', targetTenantId);
-    } catch {}
-    if (resolvedSlug) {
+  if (isNumeric && num > 0) {
+    const legacyQrcId = `QRC${String(num).padStart(4, '0')}`;
+    if (legacyQrcId !== canonicalId) {
       try {
-        await supabase
-          .from('nfc_plates')
-          .update({ status: 'inactive', merchant_id: null, redirect_url: null, updated_at: now })
-          .eq('redirect_url', cleanRedirect);
+        await supabase.from('nfc_plates').delete().eq('id', legacyQrcId);
       } catch {}
     }
-  }
-
-  // Delete any legacy QRC000X duplicate entry so only canonical 3-digit ID (001, 002...) exists
-  if (legacyQrcId && legacyQrcId !== canonicalId) {
-    try {
-      await supabase.from('nfc_plates').delete().eq('id', legacyQrcId);
-    } catch {}
   }
 
   try {

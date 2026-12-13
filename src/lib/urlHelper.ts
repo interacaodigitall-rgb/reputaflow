@@ -599,19 +599,33 @@ export function extractSlugFromUrl(url: string | null | undefined): string | nul
 }
 
 /**
- * Compares two QR/NFC plate codes (e.g. 'QRC0004' vs '004' vs '#004' vs 'NFC-004' vs '4').
+ * Returns true ONLY for pure numeric or legacy numbered plate codes (e.g. '001', '4', 'QRC0004', 'NFC-002').
+ * Returns false for custom slug plates like 'thesixbarber' or 'thesixbarber-01'.
+ */
+export function isNumericPlateCode(raw: string | null | undefined): boolean {
+  const clean = String(raw || '').trim().replace(/^#+/, '');
+  if (!clean) return false;
+  return /^(?:QRC|NFC|QR|PLATE|PLACA)?[-_]?\d+$/i.test(clean);
+}
+
+/**
+ * Compares two QR/NFC plate codes case-insensitively.
+ * - Numeric/legacy codes ('QRC0004', '004', '#004', 'NFC-004', '4') match by numeric value.
+ * - Alphanumeric slug codes ('thesixbarber', 'thesixbarber-01') match ONLY by exact case-insensitive code
+ *   so 'thesixbarber-01' NEVER collides with '001' or 'otherbarber-01'.
  */
 export function isSamePlateCode(aRaw: string | null | undefined, bRaw: string | null | undefined): boolean {
   const a = String(aRaw || '').trim().toUpperCase().replace(/^#+/, '');
   const b = String(bRaw || '').trim().toUpperCase().replace(/^#+/, '');
   if (!a || !b) return false;
   if (a === b) return true;
-  const aStrip = a.replace(/^(?:QRC|NFC|QR|PLATE|PLACA)[-_]?/i, '');
-  const bStrip = b.replace(/^(?:QRC|NFC|QR|PLATE|PLACA)[-_]?/i, '');
-  if (aStrip && bStrip && aStrip === bStrip) return true;
-  const aDigits = a.replace(/\D/g, '').replace(/^0+/, '');
-  const bDigits = b.replace(/\D/g, '').replace(/^0+/, '');
-  if (aDigits && bDigits && aDigits === bDigits) return true;
+
+  if (isNumericPlateCode(a) && isNumericPlateCode(b)) {
+    const aDigits = a.replace(/\D/g, '').replace(/^0+/, '');
+    const bDigits = b.replace(/\D/g, '').replace(/^0+/, '');
+    if (aDigits && bDigits && aDigits === bDigits) return true;
+  }
+
   return false;
 }
 
@@ -650,7 +664,7 @@ export function isPlateAssignedAndActive(p: Record<string, any> | null | undefin
 }
 
 /**
- * Finds the best matching plate from a list of plates for a given code (e.g. 'QRC0004'),
+ * Finds the best matching plate from a list of plates for a given code (numeric '003'/'QRC0004' or slug 'thesixbarber-01'),
  * strictly prioritizing active/linked plates, custom merchant assignments, exact code matches, and newest timestamps.
  */
 export function findBestMatchingPlate<T extends Record<string, any>>(plates: T[], targetCode: string): T | null {

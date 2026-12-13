@@ -27,13 +27,17 @@ import {
   NfcPlate,
   subscribeNfcPlates,
   createNfcPlatesBatch,
+  createCustomMerchantPlatesBatch,
+  computeNextCustomPlateCodes,
   linkNfcPlate,
   extractPlateNumber
 } from '../../lib/nfcService';
 import {
   getNfcRedirectUrl,
+  isNumericPlateCode,
   normalizeRedirectUrl,
-  resolveDynamicQrDestination
+  resolveDynamicQrDestination,
+  slugify
 } from '../../lib/urlHelper';
 import { updateBusiness } from '../../lib/dbService';
 import { BusinessLogo } from '../common/BusinessLogo';
@@ -54,9 +58,13 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Batch Generation Modal State
+  // Batch Generation Modal State (Mode 1: Custom Merchant | Mode 2: Generic Numeric Stock)
   const [showBatchModal, setShowBatchModal] = useState(false);
+  const [batchMode, setBatchMode] = useState<'custom' | 'numeric'>('custom');
   const [batchQuantity, setBatchQuantity] = useState<number>(10);
+  const [customBusinessId, setCustomBusinessId] = useState<string>('');
+  const [customPrefix, setCustomPrefix] = useState<string>('');
+  const [customQuantity, setCustomQuantity] = useState<number>(1);
   const [generatingBatch, setGeneratingBatch] = useState(false);
 
   // Manual Link Modal State
@@ -91,17 +99,59 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
     return () => unsub();
   }, [businesses]);
 
-  // Compute the highest existing plate number so next batch always starts at highest + 1 (e.g. #005 -> #006)
+  // Compute the highest existing pure-numeric plate number so next numeric stock batch starts at highest + 1
   const highestExistingNumber = useMemo(() => {
-    let maxNum = 5;
+    let maxNum = 0;
     for (const p of plates) {
-      const n = extractPlateNumber(p.id);
-      if (n > maxNum) maxNum = n;
+      if (isNumericPlateCode(p.id)) {
+        const n = extractPlateNumber(p.id);
+        if (n > maxNum) maxNum = n;
+      }
     }
     return maxNum;
   }, [plates]);
 
   const nextSafeStartNumber = highestExistingNumber + 1;
+
+  const selectedCustomBusiness = useMemo(
+    () => businesses.find((b) => b.id === customBusinessId) || null,
+    [businesses, customBusinessId]
+  );
+
+  const sanitizedCustomPrefix = useMemo(() => slugify(customPrefix), [customPrefix]);
+
+  const customPreviewCodes = useMemo(() => {
+    if (!sanitizedCustomPrefix || isNumericPlateCode(sanitizedCustomPrefix)) return [];
+    const qty = Math.min(20, Math.max(1, customQuantity || 1));
+    return computeNextCustomPlateCodes(
+      sanitizedCustomPrefix,
+      qty,
+      plates.map((p) => p.id)
+    );
+  }, [sanitizedCustomPrefix, customQuantity, plates]);
+
+  const openBatchModal = () => {
+    const defaultBiz = businesses[0] || null;
+    if (defaultBiz) {
+      setBatchMode('custom');
+      setCustomBusinessId(defaultBiz.id);
+      setCustomPrefix(slugify(defaultBiz.slug || defaultBiz.name));
+      setCustomQuantity(1);
+    } else {
+      setBatchMode('numeric');
+      setCustomBusinessId('');
+      setCustomPrefix('');
+    }
+    setShowBatchModal(true);
+  };
+
+  const handleSelectCustomBusiness = (bizId: string) => {
+    setCustomBusinessId(bizId);
+    const biz = businesses.find((b) => b.id === bizId);
+    if (biz) {
+      setCustomPrefix(slugify(biz.slug || biz.name));
+    }
+  };
 
   const stats = useMemo(() => {
     const total = plates.length;
@@ -122,13 +172,14 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
 
       if (!searchTerm.trim()) return true;
       const q = searchTerm.toLowerCase();
-      const numStr = String(extractPlateNumber(p.id)).padStart(3, '0');
-      const qrcStr = `qrc${String(extractPlateNumber(p.id)).padStart(4, '0')}`;
+      const num = extractPlateNumber(p.id);
+      const numStr = num > 0 ? String(num).padStart(3, '0') : '';
+      const qrcStr = num > 0 ? `qrc${String(num).padStart(4, '0')}` : '';
 
       return (
         p.id.toLowerCase().includes(q) ||
-        `#${numStr}`.includes(q) ||
-        qrcStr.includes(q) ||
+        (numStr && `#${numStr}`.includes(q)) ||
+        (qrcStr && qrcStr.includes(q)) ||
         (p.merchant_name && p.merchant_name.toLowerCase().includes(q)) ||
         (p.merchant_slug && p.merchant_slug.toLowerCase().includes(q))
       );
@@ -148,6 +199,60 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
 
   const handleGenerateBatch = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (batchMode === 'custom') {
+      if (!selectedCustomBusiness) {
+        showToastMessage('Selecione um estabelecimento para criar o lote personalizado.', 'error');
+        return;
+      }
+      if (!sanitizedCustomPrefix || sanitizedCustomPrefix.length < 2) {
+        showToastMessage('Introduza um prefixo/slug válido (mínimo 2 caracteres).', 'error');
+        return;
+      }
+      if (isNumericPlateCode(sanitizedCustomPrefix)) {
+        showToastMessage(
+          'Para códigos numéricos, utilize o separador "Stock Genérico (Numérico)".',
+          'error'
+        );
+        return;
+      }
+      if (customQuantity < 1 || customQuantity > 20) {
+        showToastMessage('Escolha uma quantidade entre 1 e 20 placas no modo personalizado.', 'error');
+        return;
+      }
+
+      setGeneratingBatch(true);
+      try {
+        const res = await createCustomMerchantPlatesBatch({
+          businessId: selectedCustomBusiness.id,
+          businessSlug: selectedCustomBusiness.slug,
+          businessName: selectedCustomBusiness.name,
+          businessLogoUrl: selectedCustomBusiness.logoUrl,
+          customPrefix: sanitizedCustomPrefix,
+          quantity: customQuantity
+        });
+
+        if (res.success) {
+          setShowBatchModal(false);
+          const summary =
+            res.codes.length === 1
+              ? `/qr/${res.codes[0]}`
+              : `/qr/${res.codes[0]} até /qr/${res.codes[res.codes.length - 1]}`;
+          showToastMessage(
+            `${res.createdCount} ${res.createdCount === 1 ? 'placa criada e ativa' : 'placas criadas e ativas'} para "${selectedCustomBusiness.name}" (${summary})!`,
+            'success'
+          );
+        } else {
+          showToastMessage(res.error || 'Erro ao gerar lote personalizado.', 'error');
+        }
+      } catch (err: any) {
+        showToastMessage(err?.message || 'Erro ao gerar lote personalizado.', 'error');
+      } finally {
+        setGeneratingBatch(false);
+      }
+      return;
+    }
+
     if (batchQuantity < 1 || batchQuantity > 500) {
       showToastMessage('Escolha uma quantidade válida entre 1 e 500 placas.', 'error');
       return;
@@ -164,7 +269,7 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
       if (res.success) {
         setShowBatchModal(false);
         showToastMessage(
-          `Lote de ${res.createdCount} placas gerado com sucesso (#${res.startSerial} até #${res.endSerial})! Placas atribuídas preservadas.`,
+          `Lote numérico de ${res.createdCount} placas gerado com sucesso (#${res.startSerial} até #${res.endSerial})! Placas atribuídas preservadas.`,
           'success'
         );
       } else {
@@ -408,11 +513,11 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => setShowBatchModal(true)}
+              onClick={openBatchModal}
               className="py-2.5 px-5 bg-[#4285F4] hover:bg-[#3367D6] active:bg-[#2A56C6] text-white font-semibold rounded-lg text-xs sm:text-sm shadow-sm hover:shadow-md transition-all flex items-center gap-2 cursor-pointer"
             >
-              <Layers className="w-4 h-4" />
-              <span>Gerar Lote de Placas</span>
+              <Plus className="w-4 h-4" />
+              <span>Criar Lote QR</span>
             </button>
           </div>
         </div>
@@ -463,7 +568,7 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
           <Search className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
-            placeholder="Pesquisar por número da placa (#001, QRC0004) ou nome do comércio..."
+            placeholder="Pesquisar por código (#001, thesixbarber-01) ou nome do comércio..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-10 pr-4 py-2 text-xs sm:text-sm rounded-lg border border-gray-300 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition"
@@ -524,9 +629,10 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredPlates.map((plate) => {
-            const num = extractPlateNumber(plate.id);
-            const displaySerial = num > 0 ? `#${String(num).padStart(3, '0')}` : `#${plate.id}`;
-            const qrcAlias = num > 0 ? `QRC${String(num).padStart(4, '0')}` : plate.id;
+            const isNumeric = isNumericPlateCode(plate.id);
+            const num = isNumeric ? extractPlateNumber(plate.id) : 0;
+            const displaySerial = isNumeric && num > 0 ? `#${String(num).padStart(3, '0')}` : plate.id;
+            const qrcAlias = isNumeric && num > 0 ? `QRC${String(num).padStart(4, '0')}` : 'Personalizada';
             const isAssigned =
               plate.status === 'active' &&
               Boolean(plate.merchant_id || plate.merchant_slug || plate.redirect_url);
@@ -563,8 +669,8 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
                       </div>
                     )}
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-extrabold text-[#1A73E8] bg-[#4285F4]/10 px-2 py-0.5 rounded-md">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs font-extrabold text-[#1A73E8] bg-[#4285F4]/10 px-2 py-0.5 rounded-md truncate max-w-[165px]">
                           {displaySerial}
                         </span>
                         <span className="font-mono text-[10px] text-gray-400">{qrcAlias}</span>
@@ -727,19 +833,19 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
         </div>
       )}
 
-      {/* MODAL 1: GERAR LOTE DE PLACAS (COM PROTEÇÃO DE ATRIBUÍDOS) */}
+      {/* MODAL 1: CRIAR LOTE DE PLACAS QR (MODO PERSONALIZADO POR COMÉRCIO + MODO STOCK NUMÉRICO) */}
       {showBatchModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full border border-gray-200 shadow-xl overflow-hidden animate-fade-in">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto border border-gray-200 shadow-xl animate-fade-in">
             <div className="h-1.5 w-full google-color-bar" />
             <div className="p-6 space-y-5">
-              <div className="flex items-start justify-between">
+              <div className="flex items-start justify-between gap-3">
                 <div className="space-y-1">
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-[#4285F4]/10 text-[#1A73E8] rounded-full text-[11px] font-semibold">
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>Gerador Seguro de Stock</span>
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Gerador de Placas QR Dinâmicas</span>
                   </div>
-                  <h3 className="text-lg font-bold text-gray-900">Gerar Lote de Placas QR</h3>
+                  <h3 className="text-lg font-bold text-gray-900">Criar Lote de Placas QR</h3>
                 </div>
                 <button
                   type="button"
@@ -750,56 +856,223 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
                 </button>
               </div>
 
-              {/* Safe Start Notice */}
-              <div className="p-3.5 bg-[#34A853]/10 border border-[#34A853]/25 rounded-xl flex items-start gap-2.5 text-xs text-[#137333]">
-                <ShieldCheck className="w-4 h-4 text-[#34A853] shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-bold block">Proteção de Placas Atribuídas Ativa</span>
-                  <span>
-                    Última placa registada: <strong>#{String(highestExistingNumber).padStart(3, '0')}</strong>. O novo lote iniciará automaticamente em{' '}
-                    <strong>#{String(nextSafeStartNumber).padStart(3, '0')}</strong> até{' '}
-                    <strong>
-                      #{String(nextSafeStartNumber + Math.max(1, batchQuantity) - 1).padStart(3, '0')}
-                    </strong>
-                    , mantendo intactos todos os comércios já vinculados.
+              {/* Seletor dos 2 Modos */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1.5 bg-gray-100 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setBatchMode('custom')}
+                  className={`py-2.5 px-3 rounded-lg text-left transition cursor-pointer ${
+                    batchMode === 'custom'
+                      ? 'bg-white text-gray-900 shadow-xs ring-1 ring-[#4285F4]/30'
+                      : 'text-gray-600 hover:text-gray-900'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-bold">
+                    <Store className={`w-3.5 h-3.5 ${batchMode === 'custom' ? 'text-[#1A73E8]' : 'text-gray-400'}`} />
+                    <span>Personalizado (Comércio)</span>
+                  </div>
+                  <span className="block text-[10px] text-gray-500 mt-0.5">
+                    Recomendado · /qr/nomedaloja
                   </span>
-                </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setBatchMode('numeric')}
+                  className={`py-2.5 px-3 rounded-lg text-left transition cursor-pointer ${
+                    batchMode === 'numeric'
+                      ? 'bg-white text-gray-900 shadow-xs ring-1 ring-[#4285F4]/30'
+                      : 'text-gray-600 hover:text-gray-900'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-bold">
+                    <Layers className={`w-3.5 h-3.5 ${batchMode === 'numeric' ? 'text-[#1A73E8]' : 'text-gray-400'}`} />
+                    <span>Stock Genérico (Numérico)</span>
+                  </div>
+                  <span className="block text-[10px] text-gray-500 mt-0.5">
+                    Sem vínculo · /qr/{String(nextSafeStartNumber).padStart(3, '0')}+
+                  </span>
+                </button>
               </div>
 
               <form onSubmit={handleGenerateBatch} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-2">
-                    Escolha a quantidade de placas a gerar:
-                  </label>
-                  <div className="grid grid-cols-3 gap-2.5 mb-3">
-                    {[10, 20, 50].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setBatchQuantity(preset)}
-                        className={`py-2.5 px-3 rounded-lg text-xs font-bold border transition cursor-pointer ${
-                          batchQuantity === preset
-                            ? 'bg-[#4285F4] text-white border-[#4285F4] shadow-xs'
-                            : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                        }`}
-                      >
-                        +{preset} Placas
-                      </button>
-                    ))}
-                  </div>
+                {batchMode === 'custom' ? (
+                  <>
+                    {/* Modo 1: Personalizado para um Comércio */}
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                        Selecionar Comércio *
+                      </label>
+                      {businesses.length === 0 ? (
+                        <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
+                          Ainda não existem estabelecimentos cadastrados. Registe uma loja primeiro ou utilize o modo Stock Genérico.
+                        </div>
+                      ) : (
+                        <select
+                          value={customBusinessId}
+                          onChange={(e) => handleSelectCustomBusiness(e.target.value)}
+                          required
+                          className="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-gray-300 bg-white text-gray-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                        >
+                          <option value="">Escolha um estabelecimento...</option>
+                          {businesses.map((biz) => (
+                            <option key={biz.id} value={biz.id}>
+                              {biz.name} ({biz.slug})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
 
-                  <label className="block text-[11px] font-medium text-gray-500 mb-1">
-                    Ou introduza uma quantidade personalizada:
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={500}
-                    value={batchQuantity}
-                    onChange={(e) => setBatchQuantity(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-gray-300 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-                  />
-                </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                        Prefixo / Slug do Link *
+                      </label>
+                      <div className="flex items-center rounded-xl border border-gray-300 overflow-hidden focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20 bg-white">
+                        <span className="px-3 py-2.5 bg-gray-50 border-r border-gray-200 text-[11px] font-mono text-gray-500 shrink-0">
+                          avalie.glowfh.com/qr/
+                        </span>
+                        <input
+                          type="text"
+                          value={customPrefix}
+                          onChange={(e) => setCustomPrefix(e.target.value)}
+                          onBlur={() => setCustomPrefix(slugify(customPrefix))}
+                          placeholder="ex: thesixbarber"
+                          required
+                          className="flex-1 px-3 py-2.5 text-xs sm:text-sm font-mono text-gray-900 outline-none bg-transparent min-w-0"
+                        />
+                      </div>
+                      <span className="block text-[10px] text-gray-400 mt-1">
+                        Preenchido automaticamente com o slug limpo da loja (minúsculas, sem espaços ou acentos). Pode editar se desejar.
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-2">
+                        Quantidade de Placas (1 a 20):
+                      </label>
+                      <div className="grid grid-cols-5 gap-2 mb-2.5">
+                        {[1, 3, 5, 10, 20].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setCustomQuantity(preset)}
+                            className={`py-2 px-2 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                              customQuantity === preset
+                                ? 'bg-[#4285F4] text-white border-[#4285F4] shadow-xs'
+                                : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                            }`}
+                          >
+                            {preset}x
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={customQuantity}
+                        onChange={(e) =>
+                          setCustomQuantity(Math.min(20, Math.max(1, parseInt(e.target.value, 10) || 1)))
+                        }
+                        className="w-full px-3.5 py-2 text-sm rounded-xl border border-gray-300 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                      />
+                    </div>
+
+                    {/* Pré-visualização dos Links Gerados & Herança de Destino */}
+                    {selectedCustomBusiness && customPreviewCodes.length > 0 && (() => {
+                      const inheritedDest = resolveDynamicQrDestination(
+                        selectedCustomBusiness,
+                        customPreviewCodes[0]
+                      );
+                      return (
+                        <div className="p-3.5 bg-[#34A853]/10 border border-[#34A853]/25 rounded-xl space-y-2 text-xs text-[#137333]">
+                          <div className="flex items-start gap-2">
+                            <ShieldCheck className="w-4 h-4 text-[#34A853] shrink-0 mt-0.5" />
+                            <div className="min-w-0 flex-1">
+                              <span className="font-bold block">
+                                {customPreviewCodes.length === 1
+                                  ? '1 placa ativa será gerada e vinculada automaticamente:'
+                                  : `${customPreviewCodes.length} placas ativas serão geradas em sequência (sem duplicar):`}
+                              </span>
+                              <div className="mt-1.5 space-y-1 font-mono text-[11px] text-gray-800 bg-white/80 rounded-lg p-2 border border-[#34A853]/20 max-h-28 overflow-y-auto">
+                                {customPreviewCodes.slice(0, 5).map((code) => (
+                                  <div key={code} className="truncate">
+                                    {getNfcRedirectUrl(code)}
+                                  </div>
+                                ))}
+                                {customPreviewCodes.length > 5 && (
+                                  <div className="text-[10px] text-gray-500 italic">
+                                    ... até {getNfcRedirectUrl(customPreviewCodes[customPreviewCodes.length - 1])}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="mt-1.5 text-[11px] flex items-center gap-1 flex-wrap">
+                                <span className="font-semibold">Destino herdado:</span>
+                                <span className="font-mono underline truncate max-w-[260px]">
+                                  {inheritedDest.displayLabel}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </>
+                ) : (
+                  <>
+                    {/* Modo 2: Stock Genérico (Numérico) */}
+                    <div className="p-3.5 bg-[#34A853]/10 border border-[#34A853]/25 rounded-xl flex items-start gap-2.5 text-xs text-[#137333]">
+                      <ShieldCheck className="w-4 h-4 text-[#34A853] shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-bold block">Proteção de Placas Existentes Ativa</span>
+                        <span>
+                          Última placa numérica registada:{' '}
+                          <strong>#{String(highestExistingNumber).padStart(3, '0')}</strong>. O novo lote iniciará automaticamente em{' '}
+                          <strong>#{String(nextSafeStartNumber).padStart(3, '0')}</strong> até{' '}
+                          <strong>
+                            #{String(nextSafeStartNumber + Math.max(1, batchQuantity) - 1).padStart(3, '0')}
+                          </strong>{' '}
+                          (sem vínculo inicial, para stock).
+                        </span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-2">
+                        Escolha a quantidade de placas numéricas a gerar:
+                      </label>
+                      <div className="grid grid-cols-4 gap-2 mb-3">
+                        {[5, 10, 20, 50].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setBatchQuantity(preset)}
+                            className={`py-2.5 px-2 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                              batchQuantity === preset
+                                ? 'bg-[#4285F4] text-white border-[#4285F4] shadow-xs'
+                                : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                            }`}
+                          >
+                            +{preset}
+                          </button>
+                        ))}
+                      </div>
+
+                      <label className="block text-[11px] font-medium text-gray-500 mb-1">
+                        Ou introduza uma quantidade personalizada (1 a 500):
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={batchQuantity}
+                        onChange={(e) => setBatchQuantity(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                        className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-gray-300 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
                   <button
@@ -811,7 +1084,11 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
                   </button>
                   <button
                     type="submit"
-                    disabled={generatingBatch}
+                    disabled={
+                      generatingBatch ||
+                      (batchMode === 'custom' &&
+                        (!selectedCustomBusiness || customPreviewCodes.length === 0))
+                    }
                     className="py-2.5 px-5 bg-[#4285F4] hover:bg-[#3367D6] text-white rounded-lg text-xs font-semibold shadow-sm hover:shadow-md transition flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                   >
                     {generatingBatch ? (
@@ -822,6 +1099,10 @@ export const NfcPlatesManagement: React.FC<NfcPlatesManagementProps> = ({
                     <span>
                       {generatingBatch
                         ? 'A gerar lote...'
+                        : batchMode === 'custom'
+                        ? customPreviewCodes.length === 1
+                          ? `Criar Placa /qr/${customPreviewCodes[0]}`
+                          : `Criar ${customQuantity} Placas Personalizadas`
                         : `Gerar ${batchQuantity} Placas (#${String(nextSafeStartNumber).padStart(3, '0')}–#${String(
                             nextSafeStartNumber + batchQuantity - 1
                           ).padStart(3, '0')})`}

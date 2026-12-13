@@ -1,7 +1,7 @@
 export type NfcPlateStatus = 'active' | 'inactive';
 
 export interface NfcPlate {
-  id: string; // Serial code (e.g. '001', '002', 'NFC-001')
+  id: string; // Plate code: numeric ('001', '002') or custom slug ('thesixbarber', 'thesixbarber-01')
   status: NfcPlateStatus;
   merchant_id?: string | null;
   redirect_url?: string | null;
@@ -19,4 +19,13 @@ export interface CreateNfcBatchOptions {
   prefix?: string;
   startNumber?: number;
   padDigits?: number;
+}
+
+export interface CreateCustomMerchantPlatesOptions {
+  businessId: string;
+  businessSlug: string;
+  businessName: string;
+  businessLogoUrl?: string;
+  customPrefix: string;
+  quantity: number;
 }

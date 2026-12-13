@@ -113,13 +113,17 @@ export const NfcRedirectPage: React.FC<NfcRedirectPageProps> = ({ plateId: propP
         setResolving(false);
       };
 
-      const cleanCode = rawCode.toUpperCase().replace(/^#+/, '');
-      const isPureNumericOrLegacyPlate = /^(?:QRC|NFC|PLACA|PLATE)?[-_#]?\d+$/i.test(rawCode);
+      const strippedCode = rawCode.replace(/^#+/, '').trim();
+      const cleanCode = strippedCode.toUpperCase();
+      const isPureNumericOrLegacyPlate = /^(?:QRC|NFC|QR|PLACA|PLATE)?[-_]?\d+$/i.test(strippedCode);
 
       try {
         // 1. FONTE ÚNICA DA VERDADE (SUPABASE): Consulta fresca sem cache a `businesses` e `nfc_plates`
-        const [supaBizRes, supaNfcRes] = await Promise.all([
+        // Inclui busca direta case-insensitive (`ilike`) para suportar tanto códigos numéricos ('003')
+        // quanto alfanuméricos com hífen ('thesixbarber', 'thesixbarber-01', 'THESIXBARBER-01').
+        const [supaBizRes, supaDirectPlateRes, supaNfcRes] = await Promise.all([
           supabase.from('businesses').select('*'),
+          supabase.from('nfc_plates').select('*').ilike('id', strippedCode).limit(5),
           supabase.from('nfc_plates').select('*')
         ]);
 
@@ -129,20 +133,19 @@ export const NfcRedirectPage: React.FC<NfcRedirectPageProps> = ({ plateId: propP
         const supaBusinesses: Business[] = supaRawBusinesses
           .map(mapBusinessRow)
           .filter((b) => Boolean(b && b.id && b.name));
-        const supaPlates = Array.isArray(supaNfcRes.data) ? supaNfcRes.data : [];
 
-        // 1a. Match direto na tabela `businesses` (ex: /qr/sixbarber ou /qr/mrnavalha)
-        if (!isPureNumericOrLegacyPlate) {
-          const directBiz = findBusinessInList(supaBusinesses, [rawCode]);
-          if (directBiz) {
-            applyDestinationPriority(directBiz, rawCode);
-            return;
-          }
-        }
+        const directMatchedPlates = Array.isArray(supaDirectPlateRes.data)
+          ? supaDirectPlateRes.data
+          : [];
+        const allSupaPlates = Array.isArray(supaNfcRes.data) ? supaNfcRes.data : [];
+        const combinedSupaPlates =
+          directMatchedPlates.length > 0
+            ? [...directMatchedPlates, ...allSupaPlates]
+            : allSupaPlates;
 
-        // 1b. Match na tabela `nfc_plates` (ex: /qr/002 -> merchant_id / redirect_url -> Business)
-        if (supaPlates.length > 0) {
-          const matchedNfc = findBestMatchingPlate(supaPlates, cleanCode);
+        // 1a. Match prioritário na tabela `nfc_plates` (ex: /qr/002, /qr/thesixbarber, /qr/thesixbarber-01)
+        if (combinedSupaPlates.length > 0) {
+          const matchedNfc = findBestMatchingPlate(combinedSupaPlates, strippedCode);
           if (matchedNfc && isPlateAssignedAndActive(matchedNfc)) {
             const mappedPlate = mapNfcRow(matchedNfc, supaBusinesses);
             const targetSlug =
@@ -154,16 +157,25 @@ export const NfcRedirectPage: React.FC<NfcRedirectPageProps> = ({ plateId: propP
               targetSlug
             ]);
             if (matchedBiz) {
-              applyDestinationPriority(matchedBiz, mappedPlate.id || cleanCode);
+              applyDestinationPriority(matchedBiz, mappedPlate.id || strippedCode);
               return;
             }
           }
         }
 
-        // 1c. Mesmo para códigos curtos/alfanuméricos, tenta match direto em `businesses`
-        const fallbackDirectSupa = findBusinessInList(supaBusinesses, [rawCode]);
+        // 1b. Match direto na tabela `businesses` pelo slug (ex: /qr/sixbarber sem placa dedicada)
+        if (!isPureNumericOrLegacyPlate) {
+          const directBiz = findBusinessInList(supaBusinesses, [strippedCode]);
+          if (directBiz) {
+            applyDestinationPriority(directBiz, strippedCode);
+            return;
+          }
+        }
+
+        // 1c. Fallback direto em `businesses` para qualquer identificador alfanumérico
+        const fallbackDirectSupa = findBusinessInList(supaBusinesses, [strippedCode]);
         if (fallbackDirectSupa) {
-          applyDestinationPriority(fallbackDirectSupa, rawCode);
+          applyDestinationPriority(fallbackDirectSupa, strippedCode);
           return;
         }
 
